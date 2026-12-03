@@ -25,6 +25,12 @@ grep -q "^## $VERSION" CHANGELOG.md || { echo "CHANGELOG.md has no '## $VERSION'
 echo "[1/4] build $VERSION"
 bash build.sh
 
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  echo "[dry-run] tag $TAG, repo $REPO, apk $APK"
+  echo "[dry-run] would push main + tag, create release and upload asset"
+  exit 0
+fi
+
 echo "[2/4] commit/tag"
 git tag -a "$TAG" -m "UsagePlus $VERSION" 2>/dev/null || echo "tag $TAG already exists"
 
@@ -37,11 +43,6 @@ umask 077
 TMP_HEADERS=$(mktemp)
 printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\n' "$(tr -d '\r\n' < "$TOKEN_FILE")" > "$TMP_HEADERS"
 trap 'rm -f "$TMP_HEADERS"' EXIT
-if [ "${DRY_RUN:-0}" = "1" ]; then
-  echo "[dry-run] tag $TAG, repo $REPO, apk $APK"
-  echo "[dry-run] would push main + tag, create release and upload asset"
-  exit 0
-fi
 
 BODY=$(python3 - "$VERSION" <<'PY'
 import re, sys, pathlib
