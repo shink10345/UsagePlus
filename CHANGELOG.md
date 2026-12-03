@@ -3,6 +3,13 @@
 本项目从 1.1.0 起按语义化版本（MAJOR.MINOR.PATCH）推进：每次改动同步更新
 `AndroidManifest.xml` / `build.sh` 中的版本号与本文件，并在 GitHub 打 `vX.Y.Z` tag 发布 Release。
 
+## 1.4.1 — 2026-12-03
+
+### 修复
+
+- 进程快照的启动时间不再依赖 `/proc/uptime`（system_server 下被 SELinux 拒绝，`st` 曾恒为 0），
+  改用 `SystemClock.elapsedRealtime()` 与 `/proc/<pid>/stat` 的 starttime 计算。
+
 ## 1.4.0 — 2026-12-03
 
 ### 新增

@@ -38,7 +38,7 @@ public final class Protocol {
     public static final String PREF_PROC_COUNT = "proc_count";
 
     public static final int PAYLOAD_VERSION = 2;
-    public static final String VERSION_NAME = "1.4.0";
+    public static final String VERSION_NAME = "1.4.1";
 
     private Protocol() {
     }

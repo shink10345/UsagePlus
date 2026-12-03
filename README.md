@@ -5,7 +5,7 @@
 自带的界面展示。支持副屏归因（可切换查看主屏/副屏）与分屏并行计时（总时长按时间去重）。
 
 - 包名：`com.dsh.usageplus`
-- 版本：1.4.0（versionCode 5）
+- 版本：1.4.1（versionCode 6）
 - 适用：Android 9+（本机 Android 17 / HyperOS 4 已验证可安装、可展示）
 - 依赖：LSPosed（本机为 LSPosed/Vector 2.2 + Zygisk）
 - 仓库：<https://github.com/shink10345/UsagePlus>

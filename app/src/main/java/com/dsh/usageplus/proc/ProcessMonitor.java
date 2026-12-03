@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.app.ActivityManager.RunningAppProcessInfo;
 import android.content.Context;
 import android.os.Handler;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -119,7 +120,8 @@ public final class ProcessMonitor {
             return;
         }
         long now = System.currentTimeMillis();
-        double uptime = readUptime();
+        // system_server 读 /proc/uptime 会被 SELinux 拒绝；用 elapsedRealtime 估算进程启动时刻。
+        long bootMs = SystemClock.elapsedRealtime();
         Map<Integer, ProcInfo> current = new HashMap<>();
         Set<String> pkgs = new HashSet<>();
         for (RunningAppProcessInfo p : raws) {
@@ -133,7 +135,7 @@ public final class ProcessMonitor {
             info.importance = p.importance;
             info.pkg = pickPackage(info.name, p.pkgList);
             info.packages = p.pkgList;
-            readProc(info, uptime, now);
+            readProc(info, bootMs, now);
             current.put(info.pid, info);
             addPackages(pkgs, info);
         }
@@ -262,7 +264,7 @@ public final class ProcessMonitor {
         return "";
     }
 
-    private static void readProc(ProcInfo info, double uptime, long now) {
+    private static void readProc(ProcInfo info, long bootMs, long now) {
         File dir = new File("/proc/" + info.pid);
         try {
             String stat = read(new File(dir, "stat"), 1024).trim();
@@ -276,8 +278,11 @@ public final class ProcessMonitor {
                 }
                 if (rest.length > 19) {
                     long startTicks = parseLong(rest[19], 0);
-                    if (startTicks > 0 && uptime > 0) {
-                        info.startEpoch = now - (long) ((uptime - startTicks / 100.0) * 1000L);
+                    if (startTicks > 0) {
+                        long elapsed = bootMs - startTicks * 10L;
+                        if (elapsed >= 0) {
+                            info.startEpoch = now - elapsed;
+                        }
                     }
                 }
             }
@@ -306,19 +311,6 @@ public final class ProcessMonitor {
             String oom = read(new File(dir, "oom_score_adj"), 32).trim();
             info.oomAdj = parseInt(oom, 0);
         } catch (Throwable ignored) {
-        }
-    }
-
-    private static double readUptime() {
-        try {
-            String text = read(new File("/proc/uptime"), 64).trim();
-            int space = text.indexOf(' ');
-            if (space > 0) {
-                text = text.substring(0, space);
-            }
-            return Double.parseDouble(text);
-        } catch (Throwable ignored) {
-            return 0;
         }
     }
 
