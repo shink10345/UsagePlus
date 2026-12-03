@@ -13,8 +13,8 @@ ZIPALIGN="qemu-x86_64-static $BT/zipalign"
 OUT=build
 DIST=dist
 APP=app/src/main
-VERSION_NAME=1.2.0
-VERSION_CODE=3
+VERSION_NAME=1.3.0
+VERSION_CODE=4
 
 rm -rf "$OUT"
 mkdir -p "$OUT/gen" "$OUT/stub" "$OUT/classes" "$OUT/dex" "$DIST"

@@ -3,6 +3,20 @@
 本项目从 1.1.0 起按语义化版本（MAJOR.MINOR.PATCH）推进：每次改动同步更新
 `AndroidManifest.xml` / `build.sh` 中的版本号与本文件，并在 GitHub 打 `vX.Y.Z` tag 发布 Release。
 
+## 1.3.0 — 2026-12-03
+
+### 新增
+
+- **系统进程桥**：把原独立模块 `SysProcHook` 合并进 UsagePlus。system_server 注入时同时安装
+  `ActivityManagerService.getRunningAppProcesses / getProcessMemoryInfo` 钩子，**只对
+  `com.dsh.gamedock` 生效**，返回全量进程、真实 PSS，并用 `/proc` 补全原生系统进程。
+- 列表缓存 3 秒（进程列表与内存批次），游戏坞连续刷新/轮询不会反复扫 `/proc`。
+
+### 变更
+
+- 游戏坞不再需要单独安装/启用 `com.dsh.sysproc.hook`；本模块的作用域保持
+  「系统框架」，UsagePlus 原有计时逻辑不受影响。
+
 ## 1.2.0 — 2026-12-03
 
 ### 新增

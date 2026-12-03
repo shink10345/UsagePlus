@@ -27,7 +27,7 @@ public final class Protocol {
     public static final String PREF_INCLUDE_SYSTEM = "include_system";
 
     public static final int PAYLOAD_VERSION = 1;
-    public static final String VERSION_NAME = "1.2.0";
+    public static final String VERSION_NAME = "1.3.0";
 
     private Protocol() {
     }

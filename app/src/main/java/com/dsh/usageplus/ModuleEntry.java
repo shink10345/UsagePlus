@@ -28,5 +28,12 @@ public class ModuleEntry implements IXposedHookLoadPackage {
             XposedBridge.log("UsagePlus: install failed");
             XposedBridge.log(t);
         }
+        // 系统进程桥（原 SysProcHook）：同一个 system_server 注入，只服务 com.dsh.gamedock。
+        try {
+            com.dsh.usageplus.proc.AmsHook.install(lpparam.classLoader);
+        } catch (Throwable t) {
+            XposedBridge.log("UsagePlus: sysproc install failed");
+            XposedBridge.log(t);
+        }
     }
 }

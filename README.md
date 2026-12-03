@@ -5,13 +5,28 @@
 自带的界面展示。支持副屏归因（可切换查看主屏/副屏）与分屏并行计时（总时长按时间去重）。
 
 - 包名：`com.dsh.usageplus`
-- 版本：1.2.0（versionCode 3）
+- 版本：1.3.0（versionCode 4）
 - 适用：Android 9+（本机 Android 17 / HyperOS 4 已验证可安装、可展示）
 - 依赖：LSPosed（本机为 LSPosed/Vector 2.2 + Zygisk）
 - 仓库：<https://github.com/shink10345/UsagePlus>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ![主界面](docs/screenshot-main.jpg)
+
+## 系统进程桥（为游戏坞，1.3.0 起）
+
+同一个 system_server 注入里还装了一组 **只服务 `com.dsh.gamedock`** 的钩子（原 `SysProcHook`）：
+
+- 只对游戏坞 uid 的调用临时 `Binder.clearCallingIdentity()` 提权，拿到全量
+  `getRunningAppProcesses()` 与其它进程的真实 PSS；
+- `/proc` 补全 AMS 不管理的原生进程（surfaceflinger / logd / zygote…）；
+- 列表里带 `dsh:sysproc` 标记项 + 协议版本；
+- 结果缓存 3 秒（列表与内存批次），轮询/连续刷新不会反复占用 system_server binder 线程；
+- 其它应用调用得到的仍是系统原本的过滤结果。
+
+游戏坞「设置 → 数据 → 系统进程」会显示来源「LSPosed · 系统框架」。
+合并后 **不需要再单独安装 SysProcHook**；本模块的作用域仍是「系统框架」。
+系统升级后需要复查 `ActivityManagerService` 的两个方法名。
 
 ## 为什么不是直接读 UsageStats
 
