@@ -184,7 +184,8 @@ adb shell dumpsys usagestats | grep -E 'ACTIVITY_(RESUMED|PAUSED)'
 
 从 1.1.0 起按语义化版本推进：每次改动同步更新 `AndroidManifest.xml` 与 `build.sh` 里的
 `versionCode/versionName`、[CHANGELOG.md](CHANGELOG.md)，构建后在 GitHub 打 `vX.Y.Z` tag 并发布
-Release（附带 APK）。可用 `tools/bump-version.sh <版本号>` 快速改版本号。
+Release（附带 APK）。`tools/bump-version.sh <版本号>` 改版本号，`tools/release.sh` 负责构建、
+打 tag、推送并创建 Release（DRY_RUN=1 可预演）。
 
 - MAJOR：对外契约（Provider 方法 / 数据格式）不兼容变更；
 - MINOR：新增功能或设置项；
