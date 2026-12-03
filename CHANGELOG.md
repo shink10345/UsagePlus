@@ -1,0 +1,43 @@
+# 更新日志
+
+本项目从 1.1.0 起按语义化版本（MAJOR.MINOR.PATCH）推进：每次改动同步更新
+`AndroidManifest.xml` / `build.sh` 中的版本号与本文件，并在 GitHub 打 `vX.Y.Z` tag 发布 Release。
+
+## 1.1.0 — 2026-12-03
+
+### 新增
+
+- 设置项「按秒刷新（实时计时）」：列表每秒刷新，把当前应用尚未结算的时长实时累加，
+  总时长与对应应用行显示到秒；关闭后仅在打开/切回本页时刷新。
+- 只读汇总接口 `summary`，供同工作区「游迹 / GameDock」读取：
+  `content call --uri content://com.dsh.usageplus.provider --method summary --arg '<from>:<to>'`，
+  返回 `Bundle{summary="pkg:ms|pkg:ms", ok=true}`。
+- `com.dsh.gamedock` 可直接读取汇总（只读；写入仍限 system/root/自身）。
+- 标题副文案跟随「仅统计亮屏且已解锁」设置变化，避免文案与实际口径不一致。
+
+### 修复
+
+- 计时状态机改为 resume 栈：弹窗、副屏、多 resume 场景下不再提前结束下层应用的计时。
+- `summary` 按查询区间裁剪：跨 `from/to` 的片段只计重叠部分；同时规避 SQLite
+  文本/数字亲和性导致的统计偏差。
+- `summary` 在查询区间覆盖「现在」时补上未结算片段，避免「今日真实时长」滞后于当前会话。
+- Provider 状态回写由 `apply()` 改为 `commit()`，避免短命 Provider 进程丢状态、
+  界面误显示「未连接」。
+- 修正 Xposed 入口 `handleLoadPackage` 的参数类型为 `XC_LoadPackage.LoadPackageParam`，
+  修复注入时的 `AbstractMethodError`。
+
+### 已知限制
+
+- 分屏/多窗口只统计最近一次 resumed 的应用；副屏（如 DSHA 虚拟屏）上的应用在系统层面
+  同样是 resumed，可能被计入。
+- 需要 LSPosed 作用域「系统框架(android)」；修改 Hook 侧代码后需重启手机生效。
+
+## 1.0.0 — 2026-12-02
+
+### 新增
+
+- 首版：在 system_server Hook `UsageStatsService.reportEventOrAddToQueue`，以
+  「亮屏 + 已解锁 + 应用在前台」为准记录真实前台片段。
+- 模块 App：今日总时长与排行、单应用近 7 天柱状图、设置（亮屏解锁门控 / 包含系统应用）、
+  清空统计、诊断页。
+- 片段经 ContentProvider 落库 SQLite（`usage.db`），支持按天聚合与历史查询。
