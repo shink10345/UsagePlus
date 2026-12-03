@@ -5,7 +5,7 @@
 自带的界面展示。支持副屏归因（可切换查看主屏/副屏）与分屏并行计时（总时长按时间去重）。
 
 - 包名：`com.dsh.usageplus`
-- 版本：1.3.0（versionCode 4）
+- 版本：1.4.0（versionCode 5）
 - 适用：Android 9+（本机 Android 17 / HyperOS 4 已验证可安装、可展示）
 - 依赖：LSPosed（本机为 LSPosed/Vector 2.2 + Zygisk）
 - 仓库：<https://github.com/shink10345/UsagePlus>
@@ -27,6 +27,21 @@
 游戏坞「设置 → 数据 → 系统进程」会显示来源「LSPosed · 系统框架」。
 合并后 **不需要再单独安装 SysProcHook**；本模块的作用域仍是「系统框架」。
 系统升级后需要复查 `ActivityManagerService` 的两个方法名。
+
+## 进程行为记录（1.4.0 起）
+
+除了 Activity/UsageStats 事件，模块每 3 秒在 system_server 里采样一次 AMS 进程表，
+再用 `/proc/<pid>` 补齐深字段：ppid、进程状态、线程数、RSS、`oom_score_adj`、启动时间。
+
+- 产出事件：进程启动、进程退出、importance 类别变化（前台/可见 → 服务 → 缓存）；
+- 某个包的**最后一个进程确认退出**（连续两次采样缺失）时，立刻关闭该包仍打开的计时片段，
+  不再等 `ACTIVITY_STOPPED`——有些 ROM 杀进程/崩溃不会补发该事件；
+- 事件写入 App 私有库 `proc_events`，诊断页可查看最近 12 条；
+- 设置里可关闭「记录进程行为」（默认开启）；
+- 只读接口（system / root / 自身 / `com.dsh.gamedock`）：
+  - `content call --uri content://com.dsh.usageplus.provider --method procs` → 最近进程快照 JSON；
+  - `content call ... --method events --arg 100` → 最近进程行为事件 JSON。
+- 系统进程不产生行为事件，避免噪音；普通应用（uid ≥ 10000）才记录。
 
 ## 为什么不是直接读 UsageStats
 

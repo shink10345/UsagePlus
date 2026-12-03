@@ -13,6 +13,9 @@ import android.os.HandlerThread;
 import android.os.PowerManager;
 import android.os.SystemClock;
 
+import com.dsh.usageplus.proc.ProcEvent;
+import com.dsh.usageplus.proc.ProcessMonitor;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -54,6 +57,15 @@ public final class HookRuntime {
     private static volatile boolean firstEventLogged;
     private static volatile boolean activityHookInstalled;
     private static volatile boolean badDisplayLogged;
+
+    /** 进程行为采集（3s 一次 AMS 快照 + /proc 深字段）。 */
+    private static volatile ProcessMonitor processMonitor;
+    private static final Object PROC_LOCK = new Object();
+    private static final ArrayList<ProcEvent> PROC_OUTBOX = new ArrayList<>();
+    private static volatile long procEventsSeen;
+    private static volatile String procSnapshot = "";
+    private static volatile long procSnapshotAt;
+    private static volatile boolean procSnapshotDirty;
 
     private static Method mEventType;
     private static Method mTimestamp;
@@ -129,11 +141,64 @@ public final class HookRuntime {
             public void run() {
                 ensureReceiver();
                 refreshDeviceState(System.currentTimeMillis(), true);
+                startProcessMonitor();
                 scheduleFlush(0);
             }
         }, 5000);
 
         worker.postDelayed(WATCHDOG, 20000);
+    }
+
+    // ------------------------------------------------------------ process behavior
+
+    private static void startProcessMonitor() {
+        if (processMonitor != null) {
+            return;
+        }
+        Context context = ensureContext();
+        Handler handler = worker;
+        if (context == null || handler == null) {
+            return;
+        }
+        ProcessMonitor monitor = new ProcessMonitor(context, handler, PROCESS_LISTENER);
+        processMonitor = monitor;
+        monitor.start();
+        log("process monitor started");
+    }
+
+    private static final ProcessMonitor.Listener PROCESS_LISTENER =
+            new ProcessMonitor.Listener() {
+                @Override
+                public void onEvent(ProcEvent event) {
+                    synchronized (PROC_LOCK) {
+                        PROC_OUTBOX.add(event);
+                        while (PROC_OUTBOX.size() > 2000) {
+                            PROC_OUTBOX.remove(0);
+                        }
+                        procEventsSeen++;
+                    }
+                    scheduleFlush(1500);
+                }
+
+                @Override
+                public void onSnapshot(String json, long at, int count) {
+                    procSnapshot = json;
+                    procSnapshotAt = at;
+                    procSnapshotDirty = true;
+                }
+
+                @Override
+                public void onPackageGone(String pkg, long ts) {
+                    TRACKER.onPackageGone(pkg, ts);
+                    collect();
+                    scheduleFlush(1500);
+                }
+            };
+
+    private static void startProcessMonitorIfNeeded() {
+        if (processMonitor == null) {
+            startProcessMonitor();
+        }
     }
 
     private static boolean installActivityHook(ClassLoader cl) {
@@ -407,13 +472,19 @@ public final class HookRuntime {
                 return;
             }
             List<UsageTracker.Segment> batch;
+            List<ProcEvent> procBatch;
+            boolean includeSnapshot;
             synchronized (OUT_LOCK) {
-                if (OUTBOX.isEmpty() && !force) {
-                    return;
-                }
                 batch = new ArrayList<>(OUTBOX);
             }
-            JSONObject payload = buildPayload(batch);
+            synchronized (PROC_LOCK) {
+                procBatch = new ArrayList<>(PROC_OUTBOX);
+            }
+            includeSnapshot = procSnapshotDirty;
+            if (batch.isEmpty() && procBatch.isEmpty() && !includeSnapshot && !force) {
+                return;
+            }
+            JSONObject payload = buildPayload(batch, procBatch, includeSnapshot);
             boolean ok = false;
             String settings = null;
             try {
@@ -433,6 +504,15 @@ public final class HookRuntime {
                         OUTBOX.subList(0, remove).clear();
                     }
                 }
+                synchronized (PROC_LOCK) {
+                    int remove = Math.min(procBatch.size(), PROC_OUTBOX.size());
+                    if (remove > 0) {
+                        PROC_OUTBOX.subList(0, remove).clear();
+                    }
+                }
+                if (includeSnapshot) {
+                    procSnapshotDirty = false;
+                }
                 lastFlushAt = System.currentTimeMillis();
                 applySettings(settings);
             } else {
@@ -441,7 +521,8 @@ public final class HookRuntime {
         }
     }
 
-    private static JSONObject buildPayload(List<UsageTracker.Segment> batch) {
+    private static JSONObject buildPayload(List<UsageTracker.Segment> batch,
+                                            List<ProcEvent> procBatch, boolean includeSnapshot) {
         JSONObject out = new JSONObject();
         try {
             out.put("v", Protocol.PAYLOAD_VERSION);
@@ -453,6 +534,9 @@ public final class HookRuntime {
             out.put("tracked", TRACKER.totalSegmentsCreated());
             out.put("interactive", TRACKER.isRequireInteractive());
             out.put("pending", OUTBOX.size());
+            out.put("procEvents", procEventsSeen);
+            out.put("procPending", PROC_OUTBOX.size());
+            out.put("procAt", procSnapshotAt);
             out.put("lastFlush", lastFlushAt);
             JSONArray array = new JSONArray();
             for (UsageTracker.Segment s : batch) {
@@ -476,6 +560,19 @@ public final class HookRuntime {
                 lives.put(entry);
             }
             out.put("lives", lives);
+            if (!procBatch.isEmpty()) {
+                JSONArray procArray = new JSONArray();
+                for (ProcEvent event : procBatch) {
+                    procArray.put(event.toJson());
+                }
+                out.put("procEventList", procArray);
+            }
+            if (includeSnapshot && !procSnapshot.isEmpty()) {
+                try {
+                    out.put("procs", new JSONArray(procSnapshot));
+                } catch (Throwable ignored) {
+                }
+            }
         } catch (Throwable t) {
             log("buildPayload", t);
         }
@@ -490,6 +587,15 @@ public final class HookRuntime {
             JSONObject object = new JSONObject(json);
             if (object.has("interactive")) {
                 TRACKER.setRequireInteractive(object.optBoolean("interactive", true));
+            }
+            if (object.has("proc")) {
+                boolean enabled = object.optBoolean("proc", true);
+                ProcessMonitor monitor = processMonitor;
+                if (monitor != null) {
+                    monitor.setEnabled(enabled);
+                } else if (enabled) {
+                    startProcessMonitorIfNeeded();
+                }
             }
         } catch (Throwable t) {
             log("applySettings", t);
@@ -615,6 +721,9 @@ public final class HookRuntime {
             try {
                 ensureReceiver();
                 refreshDeviceState(System.currentTimeMillis(), false);
+                if (procSnapshotDirty) {
+                    scheduleFlush(0);
+                }
             } catch (Throwable t) {
                 log("watchdog", t);
             }

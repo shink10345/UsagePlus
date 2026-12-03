@@ -574,6 +574,11 @@ public class MainActivity extends Activity {
         content.addView(settingRow("副屏独立统计（可切换查看）",
                 "主界面出现全部 / 主屏 / 副屏切换；总时长按时间去重", secondaryView));
 
+        Switch procEvents = sheetSwitch(Settings.procEvents(this));
+        content.addView(settingRow("记录进程行为",
+                "每 3 秒采样 AMS 进程表：启动/退出/importance 变化，并用于进程被杀时立即收尾",
+                procEvents));
+
         final Dialog[] holder = new Dialog[1];
         TextView clear = Ui.text(this, "清空全部统计数据", 13f, 0xFFE0574A, true);
         clear.setPadding(Ui.dp(this, 4), Ui.dp(this, 14), 0, 0);
@@ -596,6 +601,7 @@ public class MainActivity extends Activity {
                     Settings.setIncludeSystem(this, includeSystem.isChecked());
                     Settings.setLiveRefresh(this, liveRefresh.isChecked());
                     Settings.setSecondaryView(this, secondaryView.isChecked());
+                    Settings.setProcEvents(this, procEvents.isChecked());
                     if (!secondaryView.isChecked()) {
                         displayFilter = UsageStore.DISPLAY_ALL;
                     }
@@ -725,10 +731,43 @@ public class MainActivity extends Activity {
             builder.append("Hook 错误  ")
                     .append(object.optString("error", "").isEmpty() ? "无"
                             : object.optString("error", "")).append('\n');
+            builder.append("进程事件  ").append(object.optLong("procEvents", 0)).append('\n');
+            long procAt = object.optLong("procAt", 0);
+            builder.append("进程快照  ").append(object.optInt("procCount", 0)).append(" 个")
+                    .append(procAt > 0 ? " · " + Format.clockSeconds(procAt) : "").append('\n');
             builder.append("仅亮屏解锁计数  ")
                     .append(Settings.requireInteractive(this) ? "是" : "否").append('\n');
             builder.append("统计范围  系统框架(android)").append('\n');
             builder.append("数据库  ").append(getDatabasePath("usage.db").getAbsolutePath());
+            builder.append("\n\n最近进程行为：\n");
+            UsageStore store = new UsageStore(this);
+            try {
+                JSONArray events = store.recentProcEvents(12);
+                if (events.length() == 0) {
+                    builder.append("  暂无（重启模块后开始采集）");
+                } else {
+                    for (int i = 0; i < events.length(); i++) {
+                        JSONObject e = events.optJSONObject(i);
+                        if (e == null) {
+                            continue;
+                        }
+                        int type = e.optInt("t", 0);
+                        String label = type == 1 ? "启动" : type == 2 ? "退出" : "状态";
+                        builder.append("  ").append(Format.clockSeconds(e.optLong("ts", 0)))
+                                .append("  ").append(label).append("  ")
+                                .append(e.optString("p", ""))
+                                .append("  ").append(e.optString("n", ""))
+                                .append("  pid ").append(e.optInt("pid", 0));
+                        if (type == 3) {
+                            builder.append("  imp ").append(e.optInt("oimp", -1))
+                                    .append("→").append(e.optInt("imp", -1));
+                        }
+                        builder.append('\n');
+                    }
+                }
+            } finally {
+                store.close();
+            }
             text = builder.toString();
         } catch (Throwable t) {
             text = String.valueOf(t);

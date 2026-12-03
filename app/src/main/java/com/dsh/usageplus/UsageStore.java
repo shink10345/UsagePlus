@@ -39,37 +39,111 @@ public final class UsageStore {
     }
 
     public void ingest(JSONArray segments) {
-        if (segments == null || segments.length() == 0) {
+        ingest(segments, null);
+    }
+
+    /** 同时写入前台片段和进程行为事件；任一为空时只写另一个。 */
+    public void ingest(JSONArray segments, JSONArray procEvents) {
+        boolean hasSegments = segments != null && segments.length() > 0;
+        boolean hasEvents = procEvents != null && procEvents.length() > 0;
+        if (!hasSegments && !hasEvents) {
             return;
         }
         SQLiteDatabase db = helper.getWritableDatabase();
         db.beginTransaction();
         try {
-            for (int i = 0; i < segments.length(); i++) {
-                JSONObject item = segments.optJSONObject(i);
-                if (item == null) {
-                    continue;
+            if (hasSegments) {
+                for (int i = 0; i < segments.length(); i++) {
+                    JSONObject item = segments.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String id = item.optString("id", null);
+                    String pkg = item.optString("p", null);
+                    long start = item.optLong("s", 0);
+                    long end = item.optLong("e", 0);
+                    if (id == null || pkg == null || pkg.isEmpty() || end <= start) {
+                        continue;
+                    }
+                    ContentValues values = new ContentValues();
+                    values.put("id", id);
+                    values.put("pkg", pkg);
+                    values.put("u", item.optInt("u", 0));
+                    values.put("d", item.optInt("d", 0));
+                    values.put("s", start);
+                    values.put("e", end);
+                    db.insertWithOnConflict("segments", null, values, SQLiteDatabase.CONFLICT_REPLACE);
                 }
-                String id = item.optString("id", null);
-                String pkg = item.optString("p", null);
-                long start = item.optLong("s", 0);
-                long end = item.optLong("e", 0);
-                if (id == null || pkg == null || pkg.isEmpty() || end <= start) {
-                    continue;
+            }
+            if (hasEvents) {
+                for (int i = 0; i < procEvents.length(); i++) {
+                    JSONObject item = procEvents.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String id = item.optString("id", null);
+                    if (id == null || id.isEmpty()) {
+                        continue;
+                    }
+                    ContentValues values = new ContentValues();
+                    values.put("id", id);
+                    values.put("ts", item.optLong("ts", 0));
+                    values.put("type", item.optInt("t", 0));
+                    values.put("pkg", item.optString("p", ""));
+                    values.put("proc", item.optString("n", ""));
+                    values.put("pid", item.optInt("pid", 0));
+                    values.put("uid", item.optInt("u", 0));
+                    values.put("imp", item.optInt("imp", -1));
+                    values.put("oimp", item.optInt("oimp", -1));
+                    values.put("ppid", item.optInt("ppid", -1));
+                    values.put("threads", item.optInt("th", -1));
+                    values.put("rss", item.optInt("rss", -1));
+                    values.put("oom", item.optInt("oom", 0));
+                    values.put("st", item.optLong("st", 0));
+                    db.insertWithOnConflict("proc_events", null, values,
+                            SQLiteDatabase.CONFLICT_REPLACE);
                 }
-                ContentValues values = new ContentValues();
-                values.put("id", id);
-                values.put("pkg", pkg);
-                values.put("u", item.optInt("u", 0));
-                values.put("d", item.optInt("d", 0));
-                values.put("s", start);
-                values.put("e", end);
-                db.insertWithOnConflict("segments", null, values, SQLiteDatabase.CONFLICT_REPLACE);
             }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
+    }
+
+    /** 最近的进程行为事件（按时间倒序），供诊断/外部只读接口使用。 */
+    public JSONArray recentProcEvents(int limit) {
+        JSONArray out = new JSONArray();
+        SQLiteDatabase db = helper.getReadableDatabase();
+        Cursor cursor = db.rawQuery(
+                "SELECT id, ts, type, pkg, proc, pid, uid, imp, oimp, ppid, threads, rss, oom, st"
+                        + " FROM proc_events ORDER BY ts DESC LIMIT ?",
+                new String[]{String.valueOf(Math.max(1, Math.min(500, limit)))});
+        try {
+            while (cursor.moveToNext()) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("id", cursor.getString(0));
+                    o.put("ts", cursor.getLong(1));
+                    o.put("t", cursor.getInt(2));
+                    o.put("p", cursor.getString(3));
+                    o.put("n", cursor.getString(4));
+                    o.put("pid", cursor.getInt(5));
+                    o.put("u", cursor.getInt(6));
+                    o.put("imp", cursor.getInt(7));
+                    o.put("oimp", cursor.getInt(8));
+                    o.put("ppid", cursor.getInt(9));
+                    o.put("th", cursor.getInt(10));
+                    o.put("rss", cursor.getInt(11));
+                    o.put("oom", cursor.getInt(12));
+                    o.put("st", cursor.getLong(13));
+                    out.put(o);
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+        return out;
     }
 
     private static String displayClause(int displayFilter) {
@@ -314,6 +388,9 @@ public final class UsageStore {
         long cutoff = System.currentTimeMillis() - 120L * 24 * 3600 * 1000;
         helper.getWritableDatabase().delete("segments", "e < ?",
                 new String[]{String.valueOf(cutoff)});
+        long eventCutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
+        helper.getWritableDatabase().delete("proc_events", "ts < ?",
+                new String[]{String.valueOf(eventCutoff)});
     }
 
     public void close() {
@@ -323,7 +400,7 @@ public final class UsageStore {
     private static final class Db extends SQLiteOpenHelper {
 
         Db(Context context) {
-            super(context, "usage.db", null, 2);
+            super(context, "usage.db", null, 3);
         }
 
         @Override
@@ -338,6 +415,27 @@ public final class UsageStore {
             db.execSQL("CREATE INDEX idx_segments_e ON segments(e)");
             db.execSQL("CREATE INDEX idx_segments_pkg ON segments(pkg, e)");
             db.execSQL("CREATE INDEX idx_segments_d ON segments(d, e)");
+            createProcEvents(db);
+        }
+
+        private void createProcEvents(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS proc_events ("
+                    + "id TEXT PRIMARY KEY,"
+                    + "ts INTEGER NOT NULL DEFAULT 0,"
+                    + "type INTEGER NOT NULL DEFAULT 0,"
+                    + "pkg TEXT,"
+                    + "proc TEXT,"
+                    + "pid INTEGER NOT NULL DEFAULT 0,"
+                    + "uid INTEGER NOT NULL DEFAULT 0,"
+                    + "imp INTEGER NOT NULL DEFAULT -1,"
+                    + "oimp INTEGER NOT NULL DEFAULT -1,"
+                    + "ppid INTEGER NOT NULL DEFAULT -1,"
+                    + "threads INTEGER NOT NULL DEFAULT -1,"
+                    + "rss INTEGER NOT NULL DEFAULT -1,"
+                    + "oom INTEGER NOT NULL DEFAULT 0,"
+                    + "st INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_proc_events_ts ON proc_events(ts)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_proc_events_pkg ON proc_events(pkg, ts)");
         }
 
         @Override
@@ -345,6 +443,9 @@ public final class UsageStore {
             if (oldVersion < 2) {
                 db.execSQL("ALTER TABLE segments ADD COLUMN d INTEGER NOT NULL DEFAULT 0");
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_segments_d ON segments(d, e)");
+            }
+            if (oldVersion < 3) {
+                createProcEvents(db);
             }
         }
     }

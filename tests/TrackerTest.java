@@ -19,6 +19,7 @@ public final class TrackerTest {
         splitScreenParallel();
         displayAttribution();
         staleReplayIsClamped();
+        packageGoneClosesActive();
         if (failures > 0) {
             System.out.println("FAILED: " + failures + " assertion(s)");
             System.exit(1);
@@ -55,6 +56,22 @@ public final class TrackerTest {
         Map<String, Long> totals = drain(t);
         expect("A total (never paused)", 15000, value(totals, "app.a"));
         expect("B total (resumed again after unlock)", 25000, value(totals, "app.b"));
+    }
+
+    private static void packageGoneClosesActive() {
+        now = BASE;
+        UsageTracker t = tracker();
+        t.onDeviceState(true, false, now);
+        now += 1000;
+        t.onActivity(0, "game.a", "Main", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "game.b", "Main", 2, 0, UsageTracker.ACTIVITY_RESUMED, now);
+        now += 5000;
+        t.onPackageGone("game.a", now);
+        now += 10000;
+        t.onPackageGone("game.b", now);
+        Map<String, Long> totals = drain(t);
+        expect("package gone closes only that package", 5000, value(totals, "game.a"));
+        expect("other package keeps counting", 15000, value(totals, "game.b"));
     }
 
     private static void latePauseOfPreviousActivity() {

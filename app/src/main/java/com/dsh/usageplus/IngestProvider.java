@@ -34,14 +34,21 @@ public class IngestProvider extends ContentProvider {
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         int uid = Binder.getCallingUid();
-        boolean summaryRequest = Protocol.METHOD_SUMMARY.equals(method);
+        boolean readRequest = Protocol.METHOD_SUMMARY.equals(method)
+                || Protocol.METHOD_PROCS.equals(method)
+                || Protocol.METHOD_EVENTS.equals(method);
         boolean privileged = uid == Process.myUid() || uid == Process.SYSTEM_UID || uid == 0;
-        if (!privileged && !(summaryRequest && isTrustedReader(uid))) {
-            throw new SecurityException((summaryRequest ? "summary" : "ingest")
-                    + " is restricted, caller=" + uid);
+        if (!privileged && !(readRequest && isTrustedReader(uid))) {
+            throw new SecurityException(method + " is restricted, caller=" + uid);
         }
-        if (summaryRequest) {
+        if (Protocol.METHOD_SUMMARY.equals(method)) {
             return summary(arg);
+        }
+        if (Protocol.METHOD_PROCS.equals(method)) {
+            return procs();
+        }
+        if (Protocol.METHOD_EVENTS.equals(method)) {
+            return events(arg);
         }
         if (!Protocol.METHOD_INGEST.equals(method)) {
             Bundle result = new Bundle();
@@ -49,6 +56,45 @@ public class IngestProvider extends ContentProvider {
             return result;
         }
         return ingest(arg);
+    }
+
+    /** 最近一次进程快照（system_server 每 3 秒采样；最多落后一个 flush 周期）。 */
+    private Bundle procs() {
+        Bundle result = new Bundle();
+        try {
+            SharedPreferences prefs = Settings.prefs(getContext());
+            String json = prefs.getString(Protocol.PREF_PROC_SNAPSHOT, "");
+            result.putString(Protocol.KEY_PROCS, json == null ? "" : json);
+            result.putLong(Protocol.KEY_AT, prefs.getLong(Protocol.PREF_PROC_AT, 0));
+            result.putInt("count", prefs.getInt(Protocol.PREF_PROC_COUNT, 0));
+            result.putBoolean(Protocol.KEY_OK, true);
+        } catch (Throwable t) {
+            result.putBoolean(Protocol.KEY_OK, false);
+        }
+        return result;
+    }
+
+    /** 最近进程行为事件，arg = limit（默认 100，最大 500）。 */
+    private Bundle events(String arg) {
+        Bundle result = new Bundle();
+        int limit = 100;
+        try {
+            if (arg != null && !arg.trim().isEmpty()) {
+                limit = Integer.parseInt(arg.trim());
+            }
+        } catch (Throwable ignored) {
+        }
+        UsageStore store = new UsageStore(getContext());
+        try {
+            JSONArray events = store.recentProcEvents(limit);
+            result.putString(Protocol.KEY_EVENTS, events.toString());
+            result.putBoolean(Protocol.KEY_OK, true);
+        } catch (Throwable t) {
+            result.putBoolean(Protocol.KEY_OK, false);
+        } finally {
+            store.close();
+        }
+        return result;
     }
 
     // ---------------------------------------------------------------- summary
@@ -169,10 +215,11 @@ public class IngestProvider extends ContentProvider {
         try {
             JSONObject payload = new JSONObject(arg == null ? "{}" : arg);
             JSONArray segments = payload.optJSONArray("segments");
+            JSONArray procEvents = payload.optJSONArray("procEventList");
             UsageStore store = new UsageStore(getContext());
             try {
-                if (segments != null) {
-                    store.ingest(segments);
+                if (segments != null || procEvents != null) {
+                    store.ingest(segments, procEvents);
                 }
                 store.prune();
             } finally {
@@ -181,7 +228,24 @@ public class IngestProvider extends ContentProvider {
             SharedPreferences prefs = Settings.prefs(getContext());
             SharedPreferences.Editor editor = prefs.edit();
             editor.putLong(Protocol.PREF_LAST_CONTACT, System.currentTimeMillis());
-            editor.putString(Protocol.PREF_HOOK_STATUS, buildStatus(payload));
+            JSONArray procSnapshot = payload.optJSONArray("procs");
+            if (procSnapshot != null) {
+                editor.putString(Protocol.PREF_PROC_SNAPSHOT, procSnapshot.toString());
+                editor.putLong(Protocol.PREF_PROC_AT, payload.optLong("procAt",
+                        System.currentTimeMillis()));
+                editor.putInt(Protocol.PREF_PROC_COUNT, procSnapshot.length());
+            }
+            String statusJson = buildStatus(payload);
+            if (procSnapshot == null) {
+                try {
+                    JSONObject status = new JSONObject(statusJson);
+                    status.put("procCount", prefs.getInt(Protocol.PREF_PROC_COUNT, 0));
+                    status.put("procAt", prefs.getLong(Protocol.PREF_PROC_AT, 0));
+                    statusJson = status.toString();
+                } catch (Throwable ignored) {
+                }
+            }
+            editor.putString(Protocol.PREF_HOOK_STATUS, statusJson);
             editor.putString(Protocol.PREF_SETTINGS, Settings.toJson(getContext()));
             editor.commit();
             result.putBoolean(Protocol.KEY_OK, true);
@@ -197,6 +261,11 @@ public class IngestProvider extends ContentProvider {
         try {
             JSONObject status = new JSONObject();
             status.put("events", payload.optLong("events", 0));
+            status.put("procEvents", payload.optLong("procEvents", 0));
+            status.put("procPending", payload.optLong("procPending", 0));
+            status.put("procAt", payload.optLong("procAt", 0));
+            status.put("procCount", payload.optJSONArray("procs") == null
+                    ? 0 : payload.optJSONArray("procs").length());
             status.put("tracked", payload.optLong("tracked", 0));
             status.put("buffered", payload.optLong("buffered", 0));
             status.put("pending", payload.optLong("pending", 0));

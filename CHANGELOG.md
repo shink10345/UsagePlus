@@ -3,6 +3,21 @@
 本项目从 1.1.0 起按语义化版本（MAJOR.MINOR.PATCH）推进：每次改动同步更新
 `AndroidManifest.xml` / `build.sh` 中的版本号与本文件，并在 GitHub 打 `vX.Y.Z` tag 发布 Release。
 
+## 1.4.0 — 2026-12-03
+
+### 新增
+
+- **进程行为记录**：system_server 每 3 秒采样 AMS 进程表 + `/proc` 深字段
+  （ppid/状态/线程/RSS/oom_score_adj/启动时间），记录进程启动、退出和 importance
+  类别变化；包最后一个进程确认退出时立即收尾计时。
+- 只读接口 `procs`（最近进程快照）、`events`（进程行为事件）；诊断页可查看最近事件。
+- 设置项「记录进程行为」，默认开启。
+
+### 变更
+
+- 计时收尾增加进程级兜底：不再完全依赖 `ACTIVITY_STOPPED`。
+- 进程事件写入 SQLite `proc_events`，保留 30 天。
+
 ## 1.3.0 — 2026-12-03
 
 ### 新增

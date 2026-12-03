@@ -164,6 +164,26 @@ public final class UsageTracker {
         }
     }
 
+    /**
+     * 包的所有进程都退出时调用：立刻关闭该包仍然打开的片段。
+     *
+     * <p>有些 ROM 杀进程/崩溃不会补发 ACTIVITY_STOPPED，仅靠 UsageStats 事件会把一段
+     * 记录一直挂到下一次亮屏/切换。进程级死亡是更可靠的“应用真的没了”信号。</p>
+     */
+    public synchronized void onPackageGone(String pkg, long ts) {
+        if (pkg == null || pkg.isEmpty()) {
+            return;
+        }
+        long t = clamp(ts);
+        for (int i = active.size() - 1; i >= 0; i--) {
+            Active entry = active.get(i);
+            if (pkg.equals(entry.pkg)) {
+                close(entry, t);
+                active.remove(i);
+            }
+        }
+    }
+
     public synchronized void onShutdown(long ts) {
         long t = clamp(ts);
         for (int i = 0; i < active.size(); i++) {

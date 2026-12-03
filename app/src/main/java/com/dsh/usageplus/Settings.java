@@ -12,6 +12,7 @@ public final class Settings {
     public static final String KEY_INCLUDE_SYSTEM = "include_system";
     public static final String KEY_LIVE_REFRESH = "live_refresh";
     public static final String KEY_SECONDARY_VIEW = "secondary_view";
+    public static final String KEY_PROC_EVENTS = "proc_events";
 
     private Settings() {
     }
@@ -52,10 +53,19 @@ public final class Settings {
         prefs(context).edit().putBoolean(KEY_SECONDARY_VIEW, value).apply();
     }
 
+    public static boolean procEvents(Context context) {
+        return prefs(context).getBoolean(KEY_PROC_EVENTS, true);
+    }
+
+    public static void setProcEvents(Context context, boolean value) {
+        prefs(context).edit().putBoolean(KEY_PROC_EVENTS, value).apply();
+    }
+
     public static String toJson(Context context) {
         JSONObject object = new JSONObject();
         try {
             object.put("interactive", requireInteractive(context));
+            object.put("proc", procEvents(context));
         } catch (Throwable ignored) {
         }
         return object.toString();
