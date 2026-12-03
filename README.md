@@ -2,10 +2,10 @@
 
 一个 LSPosed 模块：在 system_server 里直接采集系统的应用切换 / 亮屏 / 锁屏事件，计算每个应用
 **真实的前台使用时长**（只在「亮屏 + 已解锁 + 应用处于前台」时计时），并把结果保存在本机、用
-自带的界面展示。
+自带的界面展示。支持副屏归因（可切换查看主屏/副屏）与分屏并行计时（总时长按时间去重）。
 
 - 包名：`com.dsh.usageplus`
-- 版本：1.1.0（versionCode 2）
+- 版本：1.2.0（versionCode 3）
 - 适用：Android 9+（本机 Android 17 / HyperOS 4 已验证可安装、可展示）
 - 依赖：LSPosed（本机为 LSPosed/Vector 2.2 + Zygisk）
 - 仓库：<https://github.com/shink10345/UsagePlus>
@@ -153,6 +153,7 @@ content call --uri content://com.dsh.usageplus.provider --method summary --arg '
 ```
 
 - 区间 `[from, to)`（epoch 毫秒），每个应用只计与区间重叠的部分，跨边界的片段会裁到边界；
+- 可选范围后缀：`;display=main|secondary|all`（默认 all），不传时与旧版行为一致；
 - 当 `to` 覆盖「现在」且存在未结算片段时，会把当前会话实时计入（和模块界面一致）；
 - 调用者限 system / root / 自身；`com.dsh.gamedock` 也允许直接读取（只读；写入仍限 system/root/自身）；
 - 参数非法或 `to <= from` 返回 `ok=false`；无数据时 `summary` 为空串。
@@ -193,7 +194,8 @@ Release（附带 APK）。`tools/bump-version.sh <版本号>` 改版本号，`to
 
 ## 已知取舍
 
-- 分屏/多窗口时只统计最近一次 resumed 的应用（最上层），另一分屏的时长不计。
+- 分屏/多窗口：同时 resumed 的应用会**各自计时**，顶部「今日总使用」按时间轴去重，
+  因此不会超过真实时间；应用排行里各应用仍是各自时长（并行时段会同时增加）。
 - 多用户场景只跟踪一个「当前」Activity，切换用户时可能少计几秒。
 - 数据只存在本机 App 私有目录，不上传；卸载会删除历史数据。
 - 如果模块 App 被强行停止，system_server 的推送会失败并在内存里累积（上限 5000 条），

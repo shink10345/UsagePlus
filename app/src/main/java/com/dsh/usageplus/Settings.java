@@ -11,6 +11,7 @@ public final class Settings {
     public static final String KEY_INTERACTIVE = "require_interactive";
     public static final String KEY_INCLUDE_SYSTEM = "include_system";
     public static final String KEY_LIVE_REFRESH = "live_refresh";
+    public static final String KEY_SECONDARY_VIEW = "secondary_view";
 
     private Settings() {
     }
@@ -41,6 +42,14 @@ public final class Settings {
 
     public static void setLiveRefresh(Context context, boolean value) {
         prefs(context).edit().putBoolean(KEY_LIVE_REFRESH, value).apply();
+    }
+
+    public static boolean secondaryView(Context context) {
+        return prefs(context).getBoolean(KEY_SECONDARY_VIEW, false);
+    }
+
+    public static void setSecondaryView(Context context, boolean value) {
+        prefs(context).edit().putBoolean(KEY_SECONDARY_VIEW, value).apply();
     }
 
     public static String toJson(Context context) {

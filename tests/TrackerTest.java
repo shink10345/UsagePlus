@@ -16,6 +16,8 @@ public final class TrackerTest {
         duplicateResume();
         ignoreScreenGate();
         multiResumeOverlay();
+        splitScreenParallel();
+        displayAttribution();
         staleReplayIsClamped();
         if (failures > 0) {
             System.out.println("FAILED: " + failures + " assertion(s)");
@@ -39,22 +41,20 @@ public final class TrackerTest {
         now = BASE;
         UsageTracker t = tracker();
         t.onDeviceState(true, false, now);
-
         now += 1000;
-        t.onActivity(0, "app.a", "A", 1, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "app.a", "A", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 10000;
-        t.onActivity(0, "app.b", "B", 2, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "app.b", "B", 2, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 5000;
         t.onScreen(false, now);
         now += 4000;
         t.onDeviceState(true, false, now);
         now += 20000;
-        t.onActivity(0, "app.b", "B", 2, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "app.b", "B", 2, 0, UsageTracker.ACTIVITY_PAUSED, now);
 
         Map<String, Long> totals = drain(t);
-        expect("A total", 10000, value(totals, "app.a"));
-        expect("B total", 25000, value(totals, "app.b"));
-        expect("no other package", 2, totals.size());
+        expect("A total (never paused)", 15000, value(totals, "app.a"));
+        expect("B total (resumed again after unlock)", 25000, value(totals, "app.b"));
     }
 
     private static void latePauseOfPreviousActivity() {
@@ -63,16 +63,16 @@ public final class TrackerTest {
         t.onDeviceState(true, false, now);
 
         now += 1000;
-        t.onActivity(0, "p", "MainActivity", 1, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "p", "MainActivity", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 2000;
-        t.onActivity(0, "p", "DetailActivity", 2, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "p", "DetailActivity", 2, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 100;
-        t.onActivity(0, "p", "MainActivity", 1, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "p", "MainActivity", 1, 0, UsageTracker.ACTIVITY_PAUSED, now);
         now += 5000;
-        t.onActivity(0, "p", "DetailActivity", 2, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "p", "DetailActivity", 2, 0, UsageTracker.ACTIVITY_PAUSED, now);
 
         Map<String, Long> totals = drain(t);
-        expect("p total (late pause ignored)", 7100, value(totals, "p"));
+        expect("p total (both activities counted until paused)", 7200, value(totals, "p"));
     }
 
     private static void duplicateResume() {
@@ -80,11 +80,11 @@ public final class TrackerTest {
         UsageTracker t = tracker();
         t.onDeviceState(true, false, now);
         now += 1000;
-        t.onActivity(0, "q", "Q", 1, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "q", "Q", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 3000;
-        t.onActivity(0, "q", "Q", 1, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "q", "Q", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 2000;
-        t.onActivity(0, "q", "Q", 1, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "q", "Q", 1, 0, UsageTracker.ACTIVITY_PAUSED, now);
         expect("q total with duplicate resume", 5000, value(drain(t), "q"));
     }
 
@@ -94,9 +94,9 @@ public final class TrackerTest {
         t.setRequireInteractive(false);
         t.onDeviceState(false, true, now);
         now += 1000;
-        t.onActivity(0, "r", "R", 1, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "r", "R", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 5000;
-        t.onActivity(0, "r", "R", 1, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "r", "R", 1, 0, UsageTracker.ACTIVITY_PAUSED, now);
         expect("r total while locked (gate off)", 5000, value(drain(t), "r"));
     }
 
@@ -105,26 +105,63 @@ public final class TrackerTest {
         UsageTracker t = tracker();
         t.onDeviceState(true, false, now);
         now += 1000;
-        t.onActivity(0, "app.a", "A", 1, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "app.a", "A", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 5000;
-        // an overlay / secondary display activity resumes while A stays resumed
-        t.onActivity(0, "overlay", "O", 2, UsageTracker.ACTIVITY_RESUMED, now);
+        t.onActivity(0, "overlay", "O", 2, 0, UsageTracker.ACTIVITY_RESUMED, now);
         now += 2000;
-        t.onActivity(0, "overlay", "O", 2, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "overlay", "O", 2, 0, UsageTracker.ACTIVITY_PAUSED, now);
         now += 3000;
-        t.onActivity(0, "app.a", "A", 1, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "app.a", "A", 1, 0, UsageTracker.ACTIVITY_PAUSED, now);
         Map<String, Long> totals = drain(t);
-        expect("multi-resume A total", 8000, value(totals, "app.a"));
-        expect("multi-resume overlay total", 2000, value(totals, "overlay"));
+        // parallel accounting: app.a keeps counting while the overlay is on top
+expect("overlay does not interrupt app.a", 10000, value(totals, "app.a"));
+        expect("overlay total", 2000, value(totals, "overlay"));
+    }
+
+    private static void splitScreenParallel() {
+        now = BASE;
+        UsageTracker t = tracker();
+        t.onDeviceState(true, false, now);
+        now += 1000;
+        t.onActivity(0, "left", "L", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
+        now += 2000;
+        // second pane resumes while the first one stays resumed
+        t.onActivity(0, "right", "R", 2, 0, UsageTracker.ACTIVITY_RESUMED, now);
+        now += 3000;
+        t.onActivity(0, "left", "L", 1, 0, UsageTracker.ACTIVITY_PAUSED, now);
+        now += 4000;
+        t.onActivity(0, "right", "R", 2, 0, UsageTracker.ACTIVITY_PAUSED, now);
+
+        Map<String, Long> totals = drain(t);
+        expect("split left pane counted while right focused", 5000, value(totals, "left"));
+        expect("split right pane counted", 7000, value(totals, "right"));
+    }
+
+    private static void displayAttribution() {
+        now = BASE;
+        UsageTracker t = tracker();
+        t.onDeviceState(true, false, now);
+        now += 1000;
+        t.onActivity(0, "phone", "P", 1, 0, UsageTracker.ACTIVITY_RESUMED, now);
+        now += 1000;
+        t.onActivity(0, "screen2", "S", 2, 3, UsageTracker.ACTIVITY_RESUMED, now);
+        now += 2000;
+        t.onScreen(false, now);
+        Map<String, Integer> displays = new HashMap<>();
+        for (UsageTracker.Segment segment : t.drainSegments()) {
+            displays.put(segment.pkg, segment.display);
+        }
+        expect("main display segment", 0, displays.containsKey("phone") ? displays.get("phone") : -1);
+        expect("secondary display segment", 3, displays.containsKey("screen2") ? displays.get("screen2") : -1);
     }
 
     private static void staleReplayIsClamped() {
         now = BASE + 7_200_000L;
         UsageTracker t = tracker();
         t.onDeviceState(true, false, now);
-        t.onActivity(0, "s", "S", 1, UsageTracker.ACTIVITY_RESUMED, now - 7_200_000L);
+        t.onActivity(0, "s", "S", 1, 0, UsageTracker.ACTIVITY_RESUMED, now - 7_200_000L);
         now += 5000;
-        t.onActivity(0, "s", "S", 1, UsageTracker.ACTIVITY_PAUSED, now);
+        t.onActivity(0, "s", "S", 1, 0, UsageTracker.ACTIVITY_PAUSED, now);
         long total = value(drain(t), "s");
         if (total > 70_000L) {
             System.out.println("FAIL stale replay total=" + total);

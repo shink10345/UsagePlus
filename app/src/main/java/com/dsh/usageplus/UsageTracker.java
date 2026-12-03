@@ -5,13 +5,18 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Pure-Java state machine that turns raw system usage events into "real foreground time"
+ * Pure-Java state machine that turns raw system activity events into "real foreground time"
  * segments.
  *
  * Rules:
  * <ul>
- *   <li>Only the most recently resumed activity is attributed (top of the stack).</li>
- *   <li>A segment is only open while the device is interactive and (optionally) unlocked.</li>
+ *   <li>Every resumed activity is tracked, so split-screen / floating windows can count at the
+ *       same time (parallel segments, possibly overlapping).</li>
+ *   <li>Each activity carries the display it lives on, so main display and secondary display
+ *       time can be separated later.</li>
+ *   <li>A segment is only open while the device is interactive and (optionally) unlocked; when
+ *       the gate closes every open segment is closed, when it opens again the activities that
+ *       are still resumed continue counting.</li>
  *   <li>Activity identity is package + class + instanceId, so a late PAUSED event of the
  *       previous activity can never close the segment of the activity that replaced it.</li>
  * </ul>
@@ -36,13 +41,15 @@ public final class UsageTracker {
         public final String id;
         public final String pkg;
         public final int user;
+        public final int display;
         public final long start;
         public final long end;
 
-        public Segment(String pkg, int user, long start, long end) {
+        public Segment(String pkg, int user, int display, long start, long end) {
             this.id = UUID.randomUUID().toString();
             this.pkg = pkg;
             this.user = user;
+            this.display = display;
             this.start = start;
             this.end = end;
         }
@@ -53,7 +60,7 @@ public final class UsageTracker {
 
         @Override
         public String toString() {
-            return pkg + " " + start + ".." + end + " (" + duration() + "ms)";
+            return pkg + "@d" + display + " " + start + ".." + end + " (" + duration() + "ms)";
         }
     }
 
@@ -61,11 +68,14 @@ public final class UsageTracker {
         final String key;
         final String pkg;
         final int user;
+        final int display;
+        long start;
 
-        Active(String key, String pkg, int user) {
+        Active(String key, String pkg, int user, int display) {
             this.key = key;
             this.pkg = pkg;
             this.user = user;
+            this.display = display;
         }
     }
 
@@ -82,13 +92,10 @@ public final class UsageTracker {
     };
 
     private final List<Segment> closed = new ArrayList<>();
+    private final List<Active> active = new ArrayList<>();
     private boolean requireInteractive = true;
     private boolean screenOn = false;
     private boolean locked = true;
-    private final java.util.ArrayList<Active> stack = new java.util.ArrayList<>();
-    private String openPkg;
-    private int openUser;
-    private long segmentStart;
     private long lastTs;
     private long totalSegments;
 
@@ -112,10 +119,6 @@ public final class UsageTracker {
 
     public synchronized void onScreen(boolean interactive, long ts) {
         long t = clamp(ts);
-        if (screenOn == interactive) {
-            refresh(t);
-            return;
-        }
         screenOn = interactive;
         refresh(t);
     }
@@ -133,32 +136,40 @@ public final class UsageTracker {
         refresh(t);
     }
 
+    /**
+     * @param display display id the activity currently lives on (0 = default display)
+     */
     public synchronized void onActivity(int user, String pkg, String cls, int instanceId,
-                                        int eventType, long ts) {
+                                        int display, int eventType, long ts) {
         if (pkg == null || pkg.isEmpty()) {
             return;
         }
         long t = clamp(ts);
         String key = pkg + '\u0000' + (cls == null ? "" : cls) + '#' + instanceId;
+        Active existing = find(key);
         if (eventType == ACTIVITY_RESUMED) {
-            removeKey(key);
-            stack.add(new Active(key, pkg, user));
-            while (stack.size() > 16) {
-                stack.remove(0);
+            if (existing != null) {
+                close(existing, t);
+                active.remove(existing);
             }
+            Active entry = new Active(key, pkg, user, display);
+            active.add(entry);
             refresh(t);
         } else if (eventType == ACTIVITY_PAUSED || eventType == ACTIVITY_STOPPED
                 || eventType == ACTIVITY_DESTROYED) {
-            if (removeKey(key)) {
-                refresh(t);
+            if (existing != null) {
+                close(existing, t);
+                active.remove(existing);
             }
         }
     }
 
     public synchronized void onShutdown(long ts) {
         long t = clamp(ts);
-        closeActive(t);
-        stack.clear();
+        for (int i = 0; i < active.size(); i++) {
+            close(active.get(i), t);
+        }
+        active.clear();
         screenOn = false;
     }
 
@@ -172,7 +183,6 @@ public final class UsageTracker {
         return out;
     }
 
-    /** Completed segments that have not been drained yet. */
     public synchronized int bufferedCount() {
         return closed.size();
     }
@@ -181,63 +191,60 @@ public final class UsageTracker {
         return totalSegments;
     }
 
-    /**
-     * Currently open segment as {pkg, startEpochMillis, userId}, or null.
-     */
-    public synchronized String[] liveSegment() {
-        if (segmentStart == 0 || openPkg == null) {
-            return null;
+    /** Currently counting entries as {pkg, startEpochMillis, userId, displayId}. */
+    public synchronized List<String[]> liveSegments() {
+        List<String[]> out = new ArrayList<>();
+        for (Active entry : active) {
+            if (entry.start != 0) {
+                out.add(new String[]{entry.pkg, String.valueOf(entry.start),
+                        String.valueOf(entry.user), String.valueOf(entry.display)});
+            }
         }
-        return new String[]{openPkg, String.valueOf(segmentStart), String.valueOf(openUser)};
+        return out;
     }
 
-    public synchronized String currentPackage() {
-        if (openPkg != null) {
-            return openPkg;
-        }
-        return stack.isEmpty() ? null : stack.get(stack.size() - 1).pkg;
+    public synchronized int activeCount() {
+        return active.size();
     }
 
     public synchronized boolean isCounting() {
-        return segmentStart != 0;
-    }
-
-    private void refresh(long ts) {
-        Active top = stack.isEmpty() ? null : stack.get(stack.size() - 1);
-        boolean shouldCount = top != null && (!requireInteractive || (screenOn && !locked));
-        if (shouldCount) {
-            if (segmentStart == 0) {
-                segmentStart = ts;
-                openPkg = top.pkg;
-                openUser = top.user;
-            } else if (!top.pkg.equals(openPkg)) {
-                closeActive(ts);
-                segmentStart = ts;
-                openPkg = top.pkg;
-                openUser = top.user;
-            }
-        } else if (segmentStart != 0) {
-            closeActive(ts);
-        }
-    }
-
-    private boolean removeKey(String key) {
-        for (int i = stack.size() - 1; i >= 0; i--) {
-            if (stack.get(i).key.equals(key)) {
-                stack.remove(i);
+        for (Active entry : active) {
+            if (entry.start != 0) {
                 return true;
             }
         }
         return false;
     }
 
-    private void closeActive(long ts) {
-        if (segmentStart != 0 && openPkg != null && ts > segmentStart) {
-            closed.add(new Segment(openPkg, openUser, segmentStart, ts));
+    private Active find(String key) {
+        for (Active entry : active) {
+            if (entry.key.equals(key)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    private void refresh(long ts) {
+        boolean gate = !requireInteractive || (screenOn && !locked);
+        for (int i = 0; i < active.size(); i++) {
+            Active entry = active.get(i);
+            if (gate) {
+                if (entry.start == 0) {
+                    entry.start = ts;
+                }
+            } else if (entry.start != 0) {
+                close(entry, ts);
+            }
+        }
+    }
+
+    private void close(Active entry, long ts) {
+        if (entry.start != 0 && ts > entry.start) {
+            closed.add(new Segment(entry.pkg, entry.user, entry.display, entry.start, ts));
             totalSegments++;
         }
-        segmentStart = 0;
-        openPkg = null;
+        entry.start = 0;
     }
 
     private long clamp(long ts) {

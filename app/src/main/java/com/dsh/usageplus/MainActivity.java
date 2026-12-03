@@ -1,13 +1,14 @@
 package com.dsh.usageplus;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,13 +21,16 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.CompoundButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -66,6 +70,11 @@ public class MainActivity extends Activity {
 
     private long lastTotal;
     private List<UsageStore.Row> lastRows = new ArrayList<>();
+    private int displayFilter = UsageStore.DISPLAY_ALL;
+    private LinearLayout scopeRow;
+    private TextView[] scopeButtons;
+    private final int[] scopeValues = {UsageStore.DISPLAY_ALL, UsageStore.DISPLAY_MAIN,
+            UsageStore.DISPLAY_SECONDARY};
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -84,6 +93,8 @@ public class MainActivity extends Activity {
         reload();
         ui.removeCallbacks(reloadRunnable);
         ui.postDelayed(reloadRunnable, 1000);
+        updateScopeRowVisibility();
+        updateScopeButtons();
         scheduleTick();
     }
 
@@ -150,6 +161,7 @@ public class MainActivity extends Activity {
 
         root.addView(buildHeader());
         root.addView(buildTotalCard());
+        root.addView(buildScopeRow());
         root.addView(buildSectionTitle());
 
         FrameLayout listContainer = new FrameLayout(this);
@@ -251,6 +263,56 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private View buildScopeRow() {
+        scopeRow = new LinearLayout(this);
+        scopeRow.setOrientation(LinearLayout.HORIZONTAL);
+        scopeRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 4));
+        String[] labels = {"全部", "主屏", "副屏"};
+        scopeButtons = new TextView[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            final int value = scopeValues[i];
+            TextView button = Ui.text(this, labels[i], 12f, Ui.SUB, true);
+            button.setGravity(Gravity.CENTER);
+            button.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) {
+                params.leftMargin = Ui.dp(this, 8);
+            }
+            button.setOnClickListener(v -> {
+                if (displayFilter != value) {
+                    displayFilter = value;
+                    updateScopeButtons();
+                    reload();
+                }
+            });
+            scopeRow.addView(button, params);
+            scopeButtons[i] = button;
+        }
+        updateScopeRowVisibility();
+        updateScopeButtons();
+        return scopeRow;
+    }
+
+    private void updateScopeRowVisibility() {
+        if (scopeRow != null) {
+            scopeRow.setVisibility(Settings.secondaryView(this) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void updateScopeButtons() {
+        if (scopeButtons == null) {
+            return;
+        }
+        for (int i = 0; i < scopeButtons.length; i++) {
+            boolean selected = displayFilter == scopeValues[i];
+            scopeButtons[i].setTextColor(selected ? Color.WHITE : Ui.SUB);
+            scopeButtons[i].setBackground(selected
+                    ? Ui.rounded(this, Ui.ACCENT, 12)
+                    : Ui.rounded(this, Ui.CARD, 12));
+        }
+    }
+
     private View buildSectionTitle() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -287,48 +349,89 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * @param includeLive when true the still-open segment of the currently used app is added
-     *                    to its total, so the number keeps ticking every second.
+     * @param includeLive when true the still-open segments are added to their apps and to the
+     *                    wall-clock total, so the numbers keep ticking every second.
      */
     private void reload(boolean includeLive) {
         long now = System.currentTimeMillis();
         long start = Format.startOfDay(now);
         long end = Format.addDays(start, 1);
-        List<UsageStore.Row> rows = store.rows(start, end);
 
+        List<UsageStore.Row> rows = store.rows(start, end, displayFilter);
         boolean includeSystem = Settings.includeSystem(this);
+
         List<UsageStore.Row> visible = new ArrayList<>();
-        long total = 0;
-        long liveAdded = 0;
+        java.util.Set<String> visiblePkgs = new java.util.HashSet<>();
         for (UsageStore.Row row : rows) {
             boolean self = row.pkg.equals(getPackageName());
             if (!includeSystem && !self && isSystemPackage(row.pkg)) {
                 continue;
             }
-            if (includeLive) {
-                long extra = liveElapsed(row.pkg, row.lastEnd, now);
-                if (extra > 0) {
-                    row.ms += extra;
-                    row.live = true;
-                    liveAdded += extra;
-                }
-            }
             visible.add(row);
-            total += row.ms;
+            visiblePkgs.add(row.pkg);
         }
 
+        List<long[]> intervals = new ArrayList<>();
+        for (String[] interval : store.intervalRows(start, end, displayFilter)) {
+            if (!visiblePkgs.contains(interval[0])) {
+                continue;
+            }
+            intervals.add(new long[]{Long.parseLong(interval[1]), Long.parseLong(interval[2])});
+        }
+
+        java.util.Map<String, Long> liveExtra = new java.util.HashMap<>();
+        boolean liveAdded = false;
+        if (includeLive) {
+            for (Live live : readLives()) {
+                if (!matchesDisplay(live.display) || live.start <= 0 || live.start >= now) {
+                    continue;
+                }
+                int scope = live.display == 0
+                        ? UsageStore.DISPLAY_MAIN : UsageStore.DISPLAY_SECONDARY;
+                if (live.start <= store.lastEnd(live.pkg, scope)) {
+                    continue;
+                }
+                long elapsed = Math.min(now, end) - live.start;
+                if (elapsed <= 0 || elapsed > 12L * 3600 * 1000) {
+                    continue;
+                }
+                boolean self = live.pkg.equals(getPackageName());
+                if (includeSystem || self || !isSystemPackage(live.pkg)) {
+                    intervals.add(new long[]{live.start, live.start + elapsed});
+                    Long previous = liveExtra.get(live.pkg);
+                    liveExtra.put(live.pkg, (previous == null ? 0L : previous) + elapsed);
+                    liveAdded = true;
+                }
+            }
+        }
+
+        for (UsageStore.Row row : visible) {
+            Long extra = liveExtra.get(row.pkg);
+            if (extra != null && extra > 0) {
+                row.ms += extra;
+                row.live = true;
+            }
+        }
+
+        long total = UsageStore.unionMs(intervals);
         lastRows = visible;
         lastTotal = total;
         adapter.setData(visible, total);
-        if (liveAdded > 0) {
+        if (liveAdded) {
             totalView.setTextSize(30f);
             totalView.setText(Format.durationSeconds(total));
         } else {
             totalView.setTextSize(38f);
             totalView.setText(Format.duration(total));
         }
-        String caption = visible.size() + " 个应用 · " + Format.date(now) + " " + Format.weekday(now);
-        if (liveAdded > 0) {
+        String caption = visible.size() + " 个应用 · " + Format.date(now) + " "
+                + Format.weekday(now);
+        if (displayFilter == UsageStore.DISPLAY_MAIN) {
+            caption = caption + " · 主屏";
+        } else if (displayFilter == UsageStore.DISPLAY_SECONDARY) {
+            caption = caption + " · 副屏";
+        }
+        if (liveAdded) {
             caption = caption + " · 实时";
         }
         subView.setText(caption);
@@ -340,27 +443,52 @@ public class MainActivity extends Activity {
         updateStatusLine(now);
     }
 
-    /** Milliseconds of the not-yet-persisted live segment for {@code pkg}, or 0. */
-    private long liveElapsed(String pkg, long lastStoredEnd, long now) {
+    private static final class Live {
+        String pkg;
+        long start;
+        int display;
+    }
+
+    private boolean matchesDisplay(int display) {
+        if (displayFilter == UsageStore.DISPLAY_MAIN) {
+            return display == 0;
+        }
+        if (displayFilter == UsageStore.DISPLAY_SECONDARY) {
+            return display != 0;
+        }
+        return true;
+    }
+
+    private List<Live> readLives() {
+        List<Live> out = new ArrayList<>();
         try {
             SharedPreferences prefs = Settings.prefs(this);
             long contact = prefs.getLong(Protocol.PREF_LAST_CONTACT, 0);
+            long now = System.currentTimeMillis();
             if (contact == 0 || now - contact > 24L * 3600 * 1000) {
-                return 0;
+                return out;
             }
             JSONObject status = new JSONObject(prefs.getString(Protocol.PREF_HOOK_STATUS, "{}"));
-            if (!pkg.equals(status.optString("livePkg", ""))) {
-                return 0;
+            JSONArray lives = status.optJSONArray("lives");
+            if (lives == null) {
+                return out;
             }
-            long liveStart = status.optLong("liveStart", 0);
-            if (liveStart <= 0 || liveStart <= lastStoredEnd) {
-                return 0;
+            for (int i = 0; i < lives.length(); i++) {
+                JSONObject item = lives.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                Live live = new Live();
+                live.pkg = item.optString("p", "");
+                live.start = item.optLong("s", 0);
+                live.display = item.optInt("d", 0);
+                if (!live.pkg.isEmpty()) {
+                    out.add(live);
+                }
             }
-            long elapsed = now - liveStart;
-            return elapsed > 0 && elapsed < 12L * 3600 * 1000 ? elapsed : 0;
-        } catch (Throwable t) {
-            return 0;
+        } catch (Throwable ignored) {
         }
+        return out;
     }
 
     private boolean isSystemPackage(String pkg) {
@@ -382,10 +510,23 @@ public class MainActivity extends Activity {
         try {
             if (status != null && status.length() > 0) {
                 JSONObject object = new JSONObject(status);
-                String livePkg = object.optString("livePkg", "");
-                long liveStart = object.optLong("liveStart", 0);
-                if (livePkg.length() > 0 && liveStart > 0 && now - liveStart < 12 * 3600_000L) {
-                    live = " · 正在统计 " + adapter.label(livePkg);
+                JSONArray lives = object.optJSONArray("lives");
+                if (lives != null && lives.length() > 0) {
+                    StringBuilder names = new StringBuilder();
+                    for (int i = 0; i < lives.length() && i < 2; i++) {
+                        String pkg = lives.optJSONObject(i) == null
+                                ? "" : lives.optJSONObject(i).optString("p", "");
+                        if (pkg.isEmpty()) {
+                            continue;
+                        }
+                        if (names.length() > 0) {
+                            names.append("、");
+                        }
+                        names.append(adapter.label(pkg));
+                    }
+                    if (names.length() > 0) {
+                        live = " · 正在统计 " + names;
+                    }
                 }
                 error = object.optString("error", "");
             }
@@ -414,80 +555,85 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------- dialogs
 
     private void showSettings() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Ui.dp(this, 20);
-        box.setPadding(pad, Ui.dp(this, 8), pad, 0);
+        LinearLayout content = sheetRoot();
+        content.addView(sheetTitle("设置", "统计口径与显示范围"));
 
-        CheckBox interactive = new CheckBox(this);
-        interactive.setText("仅统计亮屏且已解锁的时间");
-        interactive.setTextSize(14f);
-        interactive.setTextColor(Ui.TEXT);
-        interactive.setChecked(Settings.requireInteractive(this));
-        interactive.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
-        box.addView(interactive);
+        Switch interactive = sheetSwitch(Settings.requireInteractive(this));
+        content.addView(settingRow("仅统计亮屏且已解锁的时间",
+                "关闭后只要应用在前台就计时（含锁屏、息屏）", interactive));
 
-        TextView note = Ui.text(this,
-                "关闭后，只要应用处于前台就计时（包括锁屏、息屏）。",
-                11f, Ui.SUB, false);
-        note.setPadding(Ui.dp(this, 32), 0, 0, Ui.dp(this, 12));
-        box.addView(note);
+        Switch includeSystem = sheetSwitch(Settings.includeSystem(this));
+        content.addView(settingRow("在列表中包含系统应用",
+                "只影响列表显示，统计数据始终完整记录", includeSystem));
 
-        CheckBox includeSystem = new CheckBox(this);
-        includeSystem.setText("在列表中包含系统应用");
-        includeSystem.setTextSize(14f);
-        includeSystem.setTextColor(Ui.TEXT);
-        includeSystem.setChecked(Settings.includeSystem(this));
-        includeSystem.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
-        box.addView(includeSystem);
+        Switch liveRefresh = sheetSwitch(Settings.liveRefresh(this));
+        content.addView(settingRow("按秒刷新（实时计时）",
+                "每秒刷新并累加当前会话；关闭则只在切回页面时刷新", liveRefresh));
 
-        TextView note2 = Ui.text(this, "仅影响列表显示，统计数据始终完整记录。",
-                11f, Ui.SUB, false);
-        note2.setPadding(Ui.dp(this, 32), 0, 0, Ui.dp(this, 4));
-        box.addView(note2);
+        Switch secondaryView = sheetSwitch(Settings.secondaryView(this));
+        content.addView(settingRow("副屏独立统计（可切换查看）",
+                "主界面出现全部 / 主屏 / 副屏切换；总时长按时间去重", secondaryView));
 
-        CheckBox liveRefresh = new CheckBox(this);
-        liveRefresh.setText("按秒刷新（实时计时）");
-        liveRefresh.setTextSize(14f);
-        liveRefresh.setTextColor(Ui.TEXT);
-        liveRefresh.setChecked(Settings.liveRefresh(this));
-        liveRefresh.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
-        box.addView(liveRefresh);
-
-        TextView note3 = Ui.text(this, "开启后列表每秒刷新，并把当前正在使用应用的未结算时长实时累加；关闭则只在打开或切回本页时刷新。",
-                11f, Ui.SUB, false);
-        note3.setPadding(Ui.dp(this, 32), 0, 0, Ui.dp(this, 4));
-        box.addView(note3);
-
+        final Dialog[] holder = new Dialog[1];
         TextView clear = Ui.text(this, "清空全部统计数据", 13f, 0xFFE0574A, true);
-        clear.setPadding(0, Ui.dp(this, 18), 0, Ui.dp(this, 4));
-        clear.setOnClickListener(v -> confirmClear());
-        box.addView(clear);
+        clear.setPadding(Ui.dp(this, 4), Ui.dp(this, 14), 0, 0);
+        clear.setOnClickListener(v -> {
+            if (holder[0] != null) {
+                holder[0].dismiss();
+            }
+            confirmClear();
+        });
+        content.addView(clear);
 
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setTitle("设置")
-                .setView(box)
-                .setPositiveButton("保存", (dialog, which) -> {
+        content.addView(sheetFooter("取消", "保存", Ui.ACCENT,
+                () -> {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                },
+                () -> {
                     Settings.setRequireInteractive(this, interactive.isChecked());
                     Settings.setIncludeSystem(this, includeSystem.isChecked());
                     Settings.setLiveRefresh(this, liveRefresh.isChecked());
+                    Settings.setSecondaryView(this, secondaryView.isChecked());
+                    if (!secondaryView.isChecked()) {
+                        displayFilter = UsageStore.DISPLAY_ALL;
+                    }
+                    updateScopeRowVisibility();
+                    updateScopeButtons();
                     try {
                         Intent intent = new Intent(Protocol.ACTION_SETTINGS);
                         intent.putExtra(Protocol.EXTRA_SETTINGS, Settings.toJson(this));
                         sendBroadcast(intent, Protocol.PERM_CMD);
                     } catch (Throwable ignored) {
                     }
+                    scheduleTick();
                     reload();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                }));
+
+        holder[0] = showSheet(content);
     }
 
     private void confirmClear() {
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setTitle("清空统计")
-                .setMessage("将删除本机保存的全部使用记录，且无法恢复。")
-                .setPositiveButton("清空", (dialog, which) -> {
+        LinearLayout content = sheetRoot();
+        content.addView(sheetTitle("清空统计", "删除后无法恢复"));
+        TextView message = Ui.text(this,
+                "将删除本机保存的全部使用记录，包括主屏与副屏的统计。",
+                12f, Ui.SUB, false);
+        message.setPadding(0, 0, 0, Ui.dp(this, 2));
+        content.addView(message);
+
+        final Dialog[] holder = new Dialog[1];
+        content.addView(sheetFooter("取消", "清空", 0xFFE0574A,
+                () -> {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                },
+                () -> {
                     store.clearAll();
                     Settings.prefs(this).edit()
                             .remove(Protocol.PREF_LAST_CONTACT)
@@ -495,48 +641,49 @@ public class MainActivity extends Activity {
                             .apply();
                     scheduleTick();
                     reload();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                }));
+        holder[0] = showSheet(content);
     }
 
     private void showDetail(UsageStore.Row row) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Ui.dp(this, 20);
-        box.setPadding(pad, Ui.dp(this, 12), pad, 0);
+        LinearLayout content = sheetRoot();
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(this);
-        int size = Ui.dp(this, 38);
+        int size = Ui.dp(this, 42);
         head.addView(icon, new LinearLayout.LayoutParams(size, size));
         icon.setImageDrawable(adapter.icon(row.pkg));
         LinearLayout names = new LinearLayout(this);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setPadding(Ui.dp(this, 12), 0, 0, 0);
-        names.addView(Ui.text(this, adapter.label(row.pkg), 16f, Ui.TEXT, true));
-        names.addView(Ui.text(this, "今日 " + Format.duration(row.ms) + " · " + row.sessions + " 次",
-                12f, Ui.SUB, false));
+        names.addView(Ui.text(this, adapter.label(row.pkg), 17f, Ui.TEXT, true));
+        TextView today = Ui.text(this, "今日 " + Format.duration(row.ms) + " · "
+                + row.sessions + " 次", 12f, Ui.SUB, false);
+        today.setPadding(0, Ui.dp(this, 3), 0, 0);
+        names.addView(today);
         head.addView(names, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        box.addView(head);
+        content.addView(head);
 
         TextView caption = Ui.text(this, "近 7 天", 12f, Ui.SUB, true);
         caption.setPadding(0, Ui.dp(this, 18), 0, Ui.dp(this, 8));
-        box.addView(caption);
+        content.addView(caption);
 
         WeekChartView chart = new WeekChartView(this);
         long todayStart = Format.startOfDay(System.currentTimeMillis());
-        long[] series = store.weekSeries(row.pkg, todayStart);
+        long[] series = store.weekSeries(row.pkg, todayStart, displayFilter);
         String[] labels = new String[7];
         for (int i = 0; i < 7; i++) {
             long day = Format.addDays(todayStart, i - 6);
             labels[i] = i == 6 ? "今天" : Format.weekday(day).replace("周", "");
         }
         chart.setData(series, labels);
-        box.addView(chart, new LinearLayout.LayoutParams(
+        content.addView(chart, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 150)));
 
         long weekTotal = 0;
@@ -546,12 +693,16 @@ public class MainActivity extends Activity {
         TextView sum = Ui.text(this, "7 天合计 " + Format.duration(weekTotal),
                 12f, Ui.SUB, false);
         sum.setPadding(0, Ui.dp(this, 10), 0, 0);
-        box.addView(sum);
+        content.addView(sum);
 
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setView(box)
-                .setPositiveButton("关闭", null)
-                .show();
+        final Dialog[] holder = new Dialog[1];
+        content.addView(sheetFooter("关闭", null, Ui.ACCENT,
+                () -> {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                }, null));
+        holder[0] = showSheet(content);
     }
 
     private void showDiagnostics() {
@@ -562,30 +713,168 @@ public class MainActivity extends Activity {
         try {
             JSONObject object = new JSONObject(status == null ? "{}" : status);
             StringBuilder builder = new StringBuilder();
-            builder.append("模块版本: ").append(Protocol.VERSION_NAME).append('\n');
-            builder.append("最后同步: ")
+            builder.append("模块版本  ").append(Protocol.VERSION_NAME).append('\n');
+            builder.append("最后同步  ")
                     .append(last > 0 ? Format.date(last) + " " + Format.clockSeconds(last) : "从未")
                     .append('\n');
-            builder.append("Hook 安装: ").append(object.optLong("installedAt", 0) > 0
+            builder.append("Hook 安装  ").append(object.optLong("installedAt", 0) > 0
                     ? Format.clockSeconds(object.optLong("installedAt")) : "-").append('\n');
-            builder.append("收到事件: ").append(object.optLong("events", 0)).append('\n');
-            builder.append("已生成片段: ").append(object.optLong("tracked", 0)).append('\n');
-            builder.append("待发送: ").append(object.optLong("pending", 0)).append('\n');
-            builder.append("Hook 错误: ")
+            builder.append("收到事件  ").append(object.optLong("events", 0)).append('\n');
+            builder.append("已生成片段  ").append(object.optLong("tracked", 0)).append('\n');
+            builder.append("待发送  ").append(object.optLong("pending", 0)).append('\n');
+            builder.append("Hook 错误  ")
                     .append(object.optString("error", "").isEmpty() ? "无"
                             : object.optString("error", "")).append('\n');
-            builder.append("仅亮屏解锁计数: ")
+            builder.append("仅亮屏解锁计数  ")
                     .append(Settings.requireInteractive(this) ? "是" : "否").append('\n');
-            builder.append("统计范围: 系统框架(android)").append('\n');
-            builder.append("数据库: ").append(getDatabasePath("usage.db").getAbsolutePath());
+            builder.append("统计范围  系统框架(android)").append('\n');
+            builder.append("数据库  ").append(getDatabasePath("usage.db").getAbsolutePath());
             text = builder.toString();
         } catch (Throwable t) {
             text = String.valueOf(t);
         }
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setTitle("诊断")
-                .setMessage(text)
-                .setPositiveButton("关闭", null)
-                .show();
+
+        LinearLayout content = sheetRoot();
+        content.addView(sheetTitle("诊断", "Hook 与数据状态"));
+        ScrollView scroll = new ScrollView(this);
+        TextView body = Ui.text(this, text, 12f, Ui.SUB, false);
+        body.setLineSpacing(Ui.dp(this, 4), 1f);
+        scroll.addView(body);
+        content.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 240)));
+
+        final Dialog[] holder = new Dialog[1];
+        content.addView(sheetFooter("关闭", null, Ui.ACCENT,
+                () -> {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                }, null));
+        holder[0] = showSheet(content);
+    }
+
+    // --------------------------------------------------------------- sheet UI
+
+    private LinearLayout sheetRoot() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(Ui.rounded(this, Ui.CARD, 22));
+        int pad = Ui.dp(this, 20);
+        root.setPadding(pad, Ui.dp(this, 18), pad, Ui.dp(this, 12));
+        return root;
+    }
+
+    private View sheetTitle(String title, String subtitle) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, 0, 0, Ui.dp(this, 16));
+        box.addView(Ui.text(this, title, 18f, Ui.TEXT, true));
+        if (subtitle != null) {
+            TextView sub = Ui.text(this, subtitle, 11f, Ui.SUB, false);
+            sub.setPadding(0, Ui.dp(this, 4), 0, 0);
+            box.addView(sub);
+        }
+        return box;
+    }
+
+    private Switch sheetSwitch(boolean checked) {
+        Switch toggle = new Switch(this);
+        toggle.setChecked(checked);
+        toggle.setShowText(false);
+        int[][] states = new int[][]{
+                new int[]{android.R.attr.state_checked},
+                new int[]{}
+        };
+        toggle.setThumbTintList(new ColorStateList(states, new int[]{Ui.ACCENT, 0xFFC7CBD5}));
+        toggle.setTrackTintList(new ColorStateList(states,
+                new int[]{Ui.withAlpha(Ui.ACCENT, 90), 0xFFE8EBF2}));
+        return toggle;
+    }
+
+    private View settingRow(String title, String desc, CompoundButton control) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = Ui.dp(this, 14);
+        row.setPadding(pad, Ui.dp(this, 12), pad, Ui.dp(this, 12));
+        row.setBackground(Ui.rounded(this, 0xFFF6F7FB, 16));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(Ui.text(this, title, 14f, Ui.TEXT, true));
+        if (desc != null) {
+            TextView description = Ui.text(this, desc, 11f, Ui.SUB, false);
+            description.setPadding(0, Ui.dp(this, 3), 0, 0);
+            description.setLineSpacing(Ui.dp(this, 2), 1f);
+            texts.addView(description);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(control);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = Ui.dp(this, 8);
+        row.setLayoutParams(params);
+        return row;
+    }
+
+    private View sheetFooter(String negative, String positive, int positiveColor,
+                             Runnable onNegative, Runnable onPositive) {
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        footer.setPadding(0, Ui.dp(this, 16), 0, 0);
+
+        if (negative != null) {
+            TextView cancel = Ui.text(this, negative, 14f, Ui.SUB, false);
+            cancel.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
+                    Ui.dp(this, 16), Ui.dp(this, 10));
+            cancel.setOnClickListener(v -> {
+                if (onNegative != null) {
+                    onNegative.run();
+                }
+            });
+            footer.addView(cancel);
+        }
+        if (positive != null) {
+            TextView confirm = Ui.text(this, positive, 14f, Color.WHITE, true);
+            confirm.setGravity(Gravity.CENTER);
+            confirm.setPadding(Ui.dp(this, 22), Ui.dp(this, 10),
+                    Ui.dp(this, 22), Ui.dp(this, 10));
+            confirm.setBackground(Ui.rounded(this, positiveColor, 14));
+            confirm.setOnClickListener(v -> {
+                if (onPositive != null) {
+                    onPositive.run();
+                }
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.leftMargin = Ui.dp(this, 8);
+            footer.addView(confirm, params);
+        }
+        return footer;
+    }
+
+    private Dialog showSheet(LinearLayout content) {
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(content);
+        dialog.setCanceledOnTouchOutside(true);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams params = window.getAttributes();
+            params.dimAmount = 0.45f;
+            window.setAttributes(params);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            int width = Math.min(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.92f),
+                    Ui.dp(this, 480));
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.CENTER);
+        }
+        dialog.show();
+        return dialog;
     }
 }

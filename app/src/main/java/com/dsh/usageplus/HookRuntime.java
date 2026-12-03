@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,11 +25,9 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * Runs inside system_server. Captures usage events reported by the platform, converts them
- * into foreground-time segments and pushes the segments into the module app database.
- *
- * Data path: UsageStatsService.reportEventOrAddToQueue(...) hook
- *            -> UsageTracker -> ContentResolver.call(module app provider)
+ * Runs inside system_server. Captures activity events from ActivityTaskManagerService (which
+ * carries the display id) plus screen/keyguard events from UsageStatsService, converts them
+ * into foreground-time segments and pushes them into the module app database.
  */
 public final class HookRuntime {
 
@@ -53,12 +52,18 @@ public final class HookRuntime {
     private static volatile String hookError = "";
     private static volatile long lastDeviceCheck;
     private static volatile boolean firstEventLogged;
+    private static volatile boolean activityHookInstalled;
+    private static volatile boolean badDisplayLogged;
 
     private static Method mEventType;
     private static Method mTimestamp;
     private static Method mPackage;
-    private static Method mClass;
-    private static Method mInstanceId;
+
+    private static Field fRecordPackage;
+    private static Field fRecordComponent;
+    private static Field fRecordUserId;
+    private static Field fRecordToken;
+    private static Method mRecordDisplay;
 
     private HookRuntime() {
     }
@@ -80,13 +85,12 @@ public final class HookRuntime {
             mEventType = eventClass.getMethod("getEventType");
             mTimestamp = eventClass.getMethod("getTimeStamp");
             mPackage = eventClass.getMethod("getPackageName");
-            mClass = eventClass.getMethod("getClassName");
-            try {
-                mInstanceId = eventClass.getMethod("getInstanceId");
-            } catch (Throwable ignored) {
-                mInstanceId = null;
-            }
 
+            // Activity events come from ActivityTaskManagerService: it has the ActivityRecord
+            // (package, class, display id) and is the place ActivityRecord reports state changes.
+            activityHookInstalled = installActivityHook(cl);
+
+            // UsageStatsService still carries screen / keyguard / shutdown events.
             Class<?> service = loadClass("com.android.server.usage.UsageStatsService", cl);
             int hooked = 0;
             for (Method m : service.getDeclaredMethods()) {
@@ -101,7 +105,6 @@ public final class HookRuntime {
                 hooked++;
             }
             if (hooked == 0) {
-                // Defensive fallback in case a ROM renamed the queue method.
                 for (Method m : service.getDeclaredMethods()) {
                     if (!"reportEvent".equals(m.getName())) {
                         continue;
@@ -114,8 +117,8 @@ public final class HookRuntime {
                     hooked++;
                 }
             }
-            hookError = hooked == 0 ? "no reportEventOrAddToQueue/reportEvent found" : "";
-            log("installed; hooks=" + hooked + " service=" + service.getName());
+            hookError = hooked == 0 ? "no UsageStatsService hook" : "";
+            log("installed; usageStatsHooks=" + hooked + " activityHook=" + activityHookInstalled);
         } catch (Throwable t) {
             hookError = String.valueOf(t);
             log("install failed", t);
@@ -133,7 +136,170 @@ public final class HookRuntime {
         worker.postDelayed(WATCHDOG, 20000);
     }
 
+    private static boolean installActivityHook(ClassLoader cl) {
+        try {
+            Class<?> atm = loadClass("com.android.server.wm.ActivityTaskManagerService", cl);
+            int count = 0;
+            for (Method m : atm.getDeclaredMethods()) {
+                if (!"updateActivityUsageStats".equals(m.getName())) {
+                    continue;
+                }
+                Class<?>[] types = m.getParameterTypes();
+                if (types.length != 2 || types[1] != int.class) {
+                    continue;
+                }
+                if (types[0] == null || !types[0].getName().endsWith("ActivityRecord")) {
+                    continue;
+                }
+                prepareRecordAccessors(types[0]);
+                if (fRecordPackage == null || mRecordDisplay == null) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, ACTIVITY_HOOK);
+                count++;
+            }
+            if (count == 0) {
+                log("activity hook target not found, falling back to UsageStats activity events");
+            }
+            return count > 0;
+        } catch (Throwable t) {
+            log("installActivityHook failed", t);
+            return false;
+        }
+    }
+
+    private static void prepareRecordAccessors(Class<?> recordClass) {
+        if (fRecordPackage != null) {
+            return;
+        }
+        try {
+            fRecordPackage = findField(recordClass, "packageName");
+            fRecordComponent = findField(recordClass, "mActivityComponent");
+            fRecordUserId = findField(recordClass, "mUserId");
+            fRecordToken = findField(recordClass, "token");
+            mRecordDisplay = recordClass.getDeclaredMethod("getDisplayId");
+            mRecordDisplay.setAccessible(true);
+            fRecordPackage.setAccessible(true);
+            if (fRecordComponent != null) {
+                fRecordComponent.setAccessible(true);
+            }
+            if (fRecordUserId != null) {
+                fRecordUserId.setAccessible(true);
+            }
+            if (fRecordToken != null) {
+                fRecordToken.setAccessible(true);
+            }
+            log("ActivityRecord accessors ready");
+        } catch (Throwable t) {
+            log("prepareRecordAccessors failed", t);
+        }
+    }
+
+    private static Field findField(Class<?> type, String name) {
+        Class<?> current = type;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(name);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Class<?> loadClass(String name, ClassLoader preferred) throws ClassNotFoundException {
+        if (preferred != null) {
+            try {
+                return Class.forName(name, false, preferred);
+            } catch (ClassNotFoundException ignored) {
+                // fall through to the system class loader
+            }
+        }
+        return Class.forName(name);
+    }
+
     // ------------------------------------------------------------------ events
+
+    private static final XC_MethodHook ACTIVITY_HOOK = new XC_MethodHook() {
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+            try {
+                Object[] args = param.args;
+                if (args == null || args.length < 2 || args[0] == null) {
+                    return;
+                }
+                int event = args[1] instanceof Integer ? (Integer) args[1] : 0;
+                handleActivityRecord(args[0], event, System.currentTimeMillis());
+            } catch (Throwable t) {
+                log("handleActivityRecord", t);
+            }
+        }
+    };
+
+    private static void handleActivityRecord(Object record, int event, long ts) {
+        if (event != UsageTracker.ACTIVITY_RESUMED && event != UsageTracker.ACTIVITY_PAUSED
+                && event != UsageTracker.ACTIVITY_STOPPED && event != UsageTracker.ACTIVITY_DESTROYED) {
+            return;
+        }
+        String pkg = null;
+        String cls = null;
+        int user = 0;
+        int display = 0;
+        int token = 0;
+        try {
+            if (fRecordPackage != null) {
+                Object value = fRecordPackage.get(record);
+                if (value instanceof String) {
+                    pkg = (String) value;
+                }
+            }
+            if (fRecordComponent != null) {
+                Object value = fRecordComponent.get(record);
+                if (value instanceof android.content.ComponentName) {
+                    cls = ((android.content.ComponentName) value).getClassName();
+                }
+            }
+            if (fRecordUserId != null) {
+                user = fRecordUserId.getInt(record);
+            }
+            if (fRecordToken != null) {
+                Object value = fRecordToken.get(record);
+                if (value != null) {
+                    token = System.identityHashCode(value);
+                }
+            }
+            if (mRecordDisplay != null) {
+                Object value = mRecordDisplay.invoke(record);
+                if (value instanceof Integer) {
+                    display = (Integer) value;
+                }
+            }
+        } catch (Throwable t) {
+            log("read ActivityRecord", t);
+        }
+        if (pkg == null || pkg.isEmpty()) {
+            return;
+        }
+        if (display < 0) {
+            if (!badDisplayLogged) {
+                badDisplayLogged = true;
+                log("activity record without display id, treating as main: " + pkg);
+            }
+            display = 0;
+        }
+        if (token == 0) {
+            token = System.identityHashCode(record);
+        }
+        eventsSeen++;
+        if (!firstEventLogged) {
+            firstEventLogged = true;
+            log("first activity event type=" + event + " pkg=" + pkg + " display=" + display);
+        }
+        refreshDeviceState(ts, false);
+        TRACKER.onActivity(user, pkg, cls, token, display, event, ts);
+        collect();
+        scheduleFlush(1500);
+    }
 
     private static final XC_MethodHook EVENT_HOOK = new XC_MethodHook() {
         @Override
@@ -147,21 +313,23 @@ public final class HookRuntime {
                 if (!EVENT_CLASS.equals(args[1].getClass().getName())) {
                     return;
                 }
-                handleEvent(user, args[1]);
+                handleUsageEvent(user, args[1]);
             } catch (Throwable t) {
                 log("handleEvent", t);
             }
         }
     };
 
-    private static void handleEvent(int user, Object event) throws Exception {
+    private static void handleUsageEvent(int user, Object event) throws Exception {
         int type = (Integer) mEventType.invoke(event);
         long raw = (Long) mTimestamp.invoke(event);
         long ts = System.currentTimeMillis() - SystemClock.elapsedRealtime() + raw;
-        eventsSeen++;
-        if (!firstEventLogged) {
-            firstEventLogged = true;
-            log("first event type=" + type + " pkg=" + readPackage(event));
+
+        // Activity events are handled by the ActivityTaskManagerService hook (display aware).
+        if (activityHookInstalled && (type == UsageTracker.ACTIVITY_RESUMED
+                || type == UsageTracker.ACTIVITY_PAUSED || type == UsageTracker.ACTIVITY_STOPPED
+                || type == UsageTracker.ACTIVITY_DESTROYED)) {
+            return;
         }
 
         switch (type) {
@@ -169,20 +337,14 @@ public final class HookRuntime {
             case UsageTracker.ACTIVITY_PAUSED:
             case UsageTracker.ACTIVITY_STOPPED:
             case UsageTracker.ACTIVITY_DESTROYED: {
+                // Fallback path when the ActivityTaskManagerService hook is unavailable.
                 String pkg = (String) mPackage.invoke(event);
                 if (pkg == null || pkg.isEmpty()) {
                     return;
                 }
-                String cls = (String) mClass.invoke(event);
-                int instance = 0;
-                if (mInstanceId != null) {
-                    Object v = mInstanceId.invoke(event);
-                    if (v instanceof Integer) {
-                        instance = (Integer) v;
-                    }
-                }
+                eventsSeen++;
                 refreshDeviceState(ts, false);
-                TRACKER.onActivity(user, pkg, cls, instance, type, ts);
+                TRACKER.onActivity(user, pkg, null, pkg.hashCode(), 0, type, ts);
                 break;
             }
             case UsageTracker.SCREEN_INTERACTIVE:
@@ -205,15 +367,6 @@ public final class HookRuntime {
         }
         collect();
         scheduleFlush(1500);
-    }
-
-    private static String readPackage(Object event) {
-        try {
-            Object value = mPackage.invoke(event);
-            return value instanceof String ? (String) value : "?";
-        } catch (Throwable t) {
-            return "?";
-        }
     }
 
     private static void collect() {
@@ -307,19 +460,22 @@ public final class HookRuntime {
                 item.put("id", s.id);
                 item.put("p", s.pkg);
                 item.put("u", s.user);
+                item.put("d", s.display);
                 item.put("s", s.start);
                 item.put("e", s.end);
                 array.put(item);
             }
             out.put("segments", array);
-            String[] live = TRACKER.liveSegment();
-            if (live != null) {
-                JSONObject liveObject = new JSONObject();
-                liveObject.put("p", live[0]);
-                liveObject.put("s", Long.parseLong(live[1]));
-                liveObject.put("u", Integer.parseInt(live[2]));
-                out.put("live", liveObject);
+            JSONArray lives = new JSONArray();
+            for (String[] live : TRACKER.liveSegments()) {
+                JSONObject entry = new JSONObject();
+                entry.put("p", live[0]);
+                entry.put("s", Long.parseLong(live[1]));
+                entry.put("u", Integer.parseInt(live[2]));
+                entry.put("d", Integer.parseInt(live[3]));
+                lives.put(entry);
             }
+            out.put("lives", lives);
         } catch (Throwable t) {
             log("buildPayload", t);
         }
@@ -338,17 +494,6 @@ public final class HookRuntime {
         } catch (Throwable t) {
             log("applySettings", t);
         }
-    }
-
-    private static Class<?> loadClass(String name, ClassLoader preferred) throws ClassNotFoundException {
-        if (preferred != null) {
-            try {
-                return Class.forName(name, false, preferred);
-            } catch (ClassNotFoundException ignored) {
-                // fall through to the system class loader
-            }
-        }
-        return Class.forName(name);
     }
 
     private static Context ensureContext() {

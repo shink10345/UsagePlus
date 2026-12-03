@@ -3,6 +3,27 @@
 本项目从 1.1.0 起按语义化版本（MAJOR.MINOR.PATCH）推进：每次改动同步更新
 `AndroidManifest.xml` / `build.sh` 中的版本号与本文件，并在 GitHub 打 `vX.Y.Z` tag 发布 Release。
 
+## 1.2.0 — 2026-12-03
+
+### 新增
+
+- **副屏统计**：活动事件改由 `ActivityTaskManagerService` 采集，片段记录 `displayId`；
+  设置里开启「副屏独立统计」后，主界面出现「全部 / 主屏 / 副屏」切换，总时长与排行随范围变化。
+- **分屏 / 多窗口并行计时**：同时处于 resumed 的应用各自计时（不再只算“最近一次 resumed”），
+  并行时段按时间轴去重，顶部总时长不会因为分屏超过真实时间。
+- `summary` 接口支持可选参数 `;display=main|secondary|all`（默认 `all`，游迹无需改动）。
+
+### 变更
+
+- Activity 事件改由 `ActivityTaskManagerService.updateActivityUsageStats` 采集（带 displayId），
+  `UsageStatsService` 钩子只保留屏幕 / 锁屏 / 关机事件；若前者不可用会自动回退到旧路径。
+- 数据库升级到 v2，新增 `d`（displayId）列，旧数据按主屏处理。
+- 设置、详情、诊断、清空确认统一为主界面的卡片式风格（圆角面板、开关、主色按钮）。
+
+### 修复
+
+- 副屏与主屏交替使用时，不再因为“另一屏最近 resumed”而中断本屏应用的计时。
+
 ## 1.1.0 — 2026-12-03
 
 ### 新增
