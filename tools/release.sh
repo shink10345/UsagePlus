@@ -51,7 +51,9 @@ text = pathlib.Path('CHANGELOG.md').read_text()
 sections = re.split(r'^## ', text, flags=re.M)
 for sec in sections[1:]:
     if sec.startswith(version):
-        print(sec[len(version):].lstrip(' —-').strip())
+        rest = sec[len(version):]
+        rest = re.sub(r'^[\s—–-]*\d{4}-\d{2}-\d{2}\s*', '', rest)
+        print(rest.strip())
         break
 PY
 )
