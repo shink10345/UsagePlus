@@ -56,6 +56,7 @@ public final class HookRuntime {
     private static volatile long lastDeviceCheck;
     private static volatile boolean firstEventLogged;
     private static volatile boolean activityHookInstalled;
+    private static volatile int usageStatsHooks;
     private static volatile boolean badDisplayLogged;
 
     /** 进程行为采集（3s 一次 AMS 快照 + /proc 深字段）。 */
@@ -129,6 +130,7 @@ public final class HookRuntime {
                     hooked++;
                 }
             }
+            usageStatsHooks = hooked;
             hookError = hooked == 0 ? "no UsageStatsService hook" : "";
             log("installed; usageStatsHooks=" + hooked + " activityHook=" + activityHookInstalled);
         } catch (Throwable t) {
@@ -530,6 +532,18 @@ public final class HookRuntime {
             out.put("events", eventsSeen);
             out.put("installedAt", hookInstallAt);
             out.put("error", hookError);
+            out.put("activityHook", activityHookInstalled);
+            out.put("usageStatsHooks", usageStatsHooks);
+            out.put("sdk", Build.VERSION.SDK_INT);
+            out.put("fingerprint", Build.FINGERPRINT == null ? "" : Build.FINGERPRINT);
+            StringBuilder errors = new StringBuilder();
+            for (ErrorLog.Entry e : ErrorLog.recent()) {
+                if (errors.length() > 0) errors.append('\n');
+                errors.append(e.where).append(" · ").append(e.type);
+                if (e.count > 1) errors.append(" ×").append(e.count);
+                if (!e.message.isEmpty()) errors.append(" · ").append(e.message);
+            }
+            out.put("recentErrors", errors.toString());
             out.put("buffered", TRACKER.bufferedCount());
             out.put("tracked", TRACKER.totalSegmentsCreated());
             out.put("interactive", TRACKER.isRequireInteractive());
@@ -745,6 +759,7 @@ public final class HookRuntime {
     }
 
     private static void log(String message, Throwable t) {
+        ErrorLog.record(message, t);
         try {
             XposedBridge.log(TAG + ": " + message + ": " + t);
             XposedBridge.log(t);

@@ -1,4 +1,6 @@
+import com.dsh.usageplus.ErrorLog;
 import com.dsh.usageplus.UsageTracker;
+import com.dsh.usageplus.proc.ProcInfo;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -20,11 +22,48 @@ public final class TrackerTest {
         displayAttribution();
         staleReplayIsClamped();
         packageGoneClosesActive();
+        procInfoCopyDeep();
+        errorLogRingAndDedupe();
         if (failures > 0) {
             System.out.println("FAILED: " + failures + " assertion(s)");
             System.exit(1);
         }
         System.out.println("ALL TESTS PASSED");
+    }
+
+    private static void procInfoCopyDeep() {
+        ProcInfo old = new ProcInfo();
+        old.ppid = 100;
+        old.threads = 12;
+        old.rssKb = 34567;
+        old.oomAdj = 200;
+        old.startEpoch = 123456789L;
+        old.state = "S";
+        ProcInfo fresh = new ProcInfo();
+        fresh.pid = 42;
+        fresh.importance = 100;
+        fresh.copyDeepFrom(old);
+        expect("copyDeep ppid", 100, fresh.ppid);
+        expect("copyDeep threads", 12, fresh.threads);
+        expect("copyDeep rss", 34567, fresh.rssKb);
+        expect("copyDeep start", 123456789L, fresh.startEpoch);
+        expect("copyDeep keeps pid", 42, fresh.pid);
+        expect("copyDeep keeps importance", 100, fresh.importance);
+        fresh.copyDeepFrom(null);
+        expect("copyDeep null is no-op", 100, fresh.ppid);
+    }
+
+    private static void errorLogRingAndDedupe() {
+        ErrorLog.clear();
+        ErrorLog.record("install", new IllegalStateException("boom"));
+        ErrorLog.record("install", new IllegalStateException("boom2"));
+        expect("errorlog dedupe size", 1, ErrorLog.size());
+        expect("errorlog dedupe count", 2, ErrorLog.recent().get(0).count);
+        for (int i = 0; i < ErrorLog.MAX_ENTRIES + 5; i++) {
+            ErrorLog.record("x." + i, new RuntimeException("e" + i));
+        }
+        expect("errorlog capped", ErrorLog.MAX_ENTRIES, ErrorLog.size());
+        ErrorLog.clear();
     }
 
     private static UsageTracker tracker() {

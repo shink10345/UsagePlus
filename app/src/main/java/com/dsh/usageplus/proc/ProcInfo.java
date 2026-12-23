@@ -22,6 +22,17 @@ public final class ProcInfo {
     /** AMS 给出的全部包名（共享 uid/多包时用），用于包级存活判断；不进入 JSON。 */
     public String[] packages;
 
+    /** 复用上一轮的 /proc 深字段（ppid/线程/RSS/oom/启动时间/状态），避免每轮重读。 */
+    public void copyDeepFrom(ProcInfo old) {
+        if (old == null) return;
+        ppid = old.ppid;
+        threads = old.threads;
+        rssKb = old.rssKb;
+        oomAdj = old.oomAdj;
+        startEpoch = old.startEpoch;
+        state = old.state;
+    }
+
     public boolean isApp() {
         return uid >= 10000;
     }

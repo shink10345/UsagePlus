@@ -271,6 +271,21 @@ public class IngestProvider extends ContentProvider {
             status.put("pending", payload.optLong("pending", 0));
             status.put("installedAt", payload.optLong("installedAt", 0));
             status.put("error", payload.optString("error", ""));
+            if (payload.has("activityHook")) {
+                status.put("activityHook", payload.optBoolean("activityHook", false));
+            }
+            if (payload.has("usageStatsHooks")) {
+                status.put("usageStatsHooks", payload.optInt("usageStatsHooks", 0));
+            }
+            if (payload.has("sdk")) {
+                status.put("sdk", payload.optInt("sdk", 0));
+            }
+            if (payload.has("fingerprint")) {
+                status.put("fingerprint", payload.optString("fingerprint", ""));
+            }
+            if (payload.has("recentErrors")) {
+                status.put("recentErrors", payload.optString("recentErrors", ""));
+            }
             status.put("interactive", payload.optBoolean("interactive", true));
             status.put("at", System.currentTimeMillis());
             JSONArray lives = payload.optJSONArray("lives");

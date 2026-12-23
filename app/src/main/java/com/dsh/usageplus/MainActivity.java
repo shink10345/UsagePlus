@@ -731,6 +731,42 @@ public class MainActivity extends Activity {
             builder.append("Hook 错误  ")
                     .append(object.optString("error", "").isEmpty() ? "无"
                             : object.optString("error", "")).append('\n');
+            boolean hasActivityHook = object.has("activityHook");
+            boolean hasUsageHooks = object.has("usageStatsHooks");
+            boolean activityHook = object.optBoolean("activityHook", false);
+            int usageHooks = object.optInt("usageStatsHooks", 0);
+            if (!hasActivityHook && !hasUsageHooks) {
+                builder.append("Hook 健康  运行中的 Hook 较旧，重启后显示\n");
+            } else {
+                builder.append("Activity Hook  ")
+                        .append(hasActivityHook ? (activityHook ? "已安装" : "未安装") : "未知")
+                        .append(" · UsageStats Hook ")
+                        .append(hasUsageHooks ? usageHooks + " 个" : "未知").append('\n');
+                if (!hasActivityHook) {
+                    builder.append("  ↳ 运行中的 Hook 较旧，重启后刷新状态\n");
+                } else if (!activityHook) {
+                    builder.append("  ↳ 副屏归因可能不准；多为系统升级后 ActivityTaskManagerService 方法变化\n");
+                }
+                if (!hasUsageHooks) {
+                    builder.append("  ↳ 运行中的 Hook 较旧，重启后刷新状态\n");
+                } else if (usageHooks == 0 && object.optLong("installedAt", 0) > 0) {
+                    builder.append("  ↳ 屏幕/锁屏事件可能漏记；请复查 UsageStatsService 方法名\n");
+                }
+            }
+            if (object.has("sdk") && object.optInt("sdk", 0) > 0) {
+                builder.append("系统  Android SDK ").append(object.optInt("sdk", 0));
+                String fp = object.optString("fingerprint", "");
+                if (!fp.isEmpty()) builder.append(" · ").append(fp);
+                builder.append('\n');
+            }
+            if (object.has("recentErrors")) {
+                String recentErrors = object.optString("recentErrors", "");
+                builder.append("最近异常  ")
+                        .append(recentErrors.isEmpty() ? "无" : "\n" + recentErrors)
+                        .append('\n');
+            } else {
+                builder.append("最近异常  未知（运行中的 Hook 较旧）\n");
+            }
             builder.append("进程事件  ").append(object.optLong("procEvents", 0)).append('\n');
             long procAt = object.optLong("procAt", 0);
             builder.append("进程快照  ").append(object.optInt("procCount", 0)).append(" 个")

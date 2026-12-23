@@ -40,6 +40,10 @@ public final class ProcessMonitor {
     }
 
     private static final long INTERVAL_MS = 3000L;
+    /** 熄屏时计时已被屏幕门控关闭，采样放宽到 15 秒省电；亮屏后下一轮自动恢复。 */
+    private static final long INTERVAL_SCREEN_OFF_MS = 15_000L;
+    /** /proc 深字段与全量快照 JSON 每 5 轮刷新一次（约 15 秒），新进程首轮立即深读。 */
+    private static final int DEEP_EVERY_TICKS = 5;
     private static final int MAX_EVENTS_PER_TICK = 40;
 
     private final Context context;
@@ -57,6 +61,7 @@ public final class ProcessMonitor {
     private final Set<String> lastPkgs = new HashSet<>();
     private boolean enabled = true;
     private boolean started;
+    private long tickCount;
 
     public ProcessMonitor(Context context, Handler handler, Listener listener) {
         this.context = context.getApplicationContext() != null
@@ -106,11 +111,23 @@ public final class ProcessMonitor {
             // 进程刚好退出、/proc 读失败都是常态；下一轮继续。
         }
         if (started) {
-            handler.postDelayed(ticker, INTERVAL_MS);
+            handler.postDelayed(ticker, screenOn() ? INTERVAL_MS : INTERVAL_SCREEN_OFF_MS);
+        }
+    }
+
+    private boolean screenOn() {
+        try {
+            android.os.PowerManager power = (android.os.PowerManager)
+                    context.getSystemService(Context.POWER_SERVICE);
+            return power == null || power.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
         }
     }
 
     private void sampleAndDiff() {
+        tickCount++;
+        boolean deepTick = tickCount % DEEP_EVERY_TICKS == 1;
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null) {
             return;
@@ -135,7 +152,13 @@ public final class ProcessMonitor {
             info.importance = p.importance;
             info.pkg = pickPackage(info.name, p.pkgList);
             info.packages = p.pkgList;
-            readProc(info, bootMs, now);
+            ProcInfo previous = last.get(info.pid);
+            if (deepTick || previous == null) {
+                readProc(info, bootMs, now);
+            } else {
+                // 已知进程的深字段变化慢，复用上一轮，省掉每轮 3 个 /proc 文件读取。
+                info.copyDeepFrom(previous);
+            }
             current.put(info.pid, info);
             addPackages(pkgs, info);
         }
@@ -197,7 +220,10 @@ public final class ProcessMonitor {
         last.putAll(next);
         lastPkgs.clear();
         lastPkgs.addAll(nextPkgs);
-        emitSnapshot(current, now);
+        // 全量快照 JSON 构建不便宜：深读轮或有事件时才发，其余轮次复用旧快照。
+        if (deepTick || emitted > 0) {
+            emitSnapshot(current, now);
+        }
     }
 
     private void emit(ProcEvent event) {
