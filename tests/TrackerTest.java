@@ -1,4 +1,5 @@
 import com.dsh.usageplus.ErrorLog;
+import com.dsh.usageplus.ProviderWait;
 import com.dsh.usageplus.UsageTracker;
 import com.dsh.usageplus.proc.ProcInfo;
 
@@ -24,6 +25,7 @@ public final class TrackerTest {
         packageGoneClosesActive();
         procInfoCopyDeep();
         errorLogRingAndDedupe();
+        providerWaitDetection();
         if (failures > 0) {
             System.out.println("FAILED: " + failures + " assertion(s)");
             System.exit(1);
@@ -51,6 +53,16 @@ public final class TrackerTest {
         expect("copyDeep keeps importance", 100, fresh.importance);
         fresh.copyDeepFrom(null);
         expect("copyDeep null is no-op", 100, fresh.ppid);
+    }
+
+    private static void providerWaitDetection() {
+        expect("provider unknown authority", 1, ProviderWait.isNotReady(
+                new IllegalArgumentException("Unknown authority com.dsh.usageplus.provider")) ? 1 : 0);
+        expect("provider not found cause", 1, ProviderWait.isNotReady(
+                new RuntimeException(new IllegalArgumentException(
+                        "Failed to find provider info for com.dsh.usageplus.provider"))) ? 1 : 0);
+        expect("other exception is not provider wait", 0,
+                ProviderWait.isNotReady(new IllegalArgumentException("boom")) ? 1 : 0);
     }
 
     private static void errorLogRingAndDedupe() {

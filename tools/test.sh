@@ -9,6 +9,7 @@ javac -encoding UTF-8 -d "$OUT" \
   tests/stubs/org/json/JSONObject.java \
   app/src/main/java/com/dsh/usageplus/UsageTracker.java \
   app/src/main/java/com/dsh/usageplus/ErrorLog.java \
+  app/src/main/java/com/dsh/usageplus/ProviderWait.java \
   app/src/main/java/com/dsh/usageplus/proc/ProcInfo.java \
   tests/TrackerTest.java
 java -cp "$OUT" TrackerTest

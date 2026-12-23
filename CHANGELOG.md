@@ -3,7 +3,13 @@
 本项目从 1.1.0 起按语义化版本（MAJOR.MINOR.PATCH）推进：每次改动同步更新
 `AndroidManifest.xml` / `build.sh` 中的版本号与本文件，并在 GitHub 打 `vX.Y.Z` tag 发布 Release。
 
-## 未发布
+## 1.4.2 — 2026-12-23
+
+### 修复
+
+- 开机时 App provider 尚未注册导致的 `flush failed · Unknown authority` 不再记为异常：
+  改为等待 provider、每 30 秒重试（只记录一次普通日志），App 启动后自动恢复；
+  新增 `ProviderWait` 判定与 JVM 测试。
 
 ### 性能
 

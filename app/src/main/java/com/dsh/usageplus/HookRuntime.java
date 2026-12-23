@@ -58,6 +58,7 @@ public final class HookRuntime {
     private static volatile boolean activityHookInstalled;
     private static volatile int usageStatsHooks;
     private static volatile boolean badDisplayLogged;
+    private static volatile boolean providerWaitLogged;
 
     /** 进程行为采集（3s 一次 AMS 快照 + /proc 深字段）。 */
     private static volatile ProcessMonitor processMonitor;
@@ -497,7 +498,14 @@ public final class HookRuntime {
                     settings = result.getString(Protocol.KEY_SETTINGS);
                 }
             } catch (Throwable t) {
-                log("flush failed", t);
+                if (ProviderWait.isNotReady(t)) {
+                    if (!providerWaitLogged) {
+                        providerWaitLogged = true;
+                        log("provider not ready, will retry");
+                    }
+                } else {
+                    log("flush failed", t);
+                }
             }
             if (ok) {
                 synchronized (OUT_LOCK) {
@@ -516,6 +524,7 @@ public final class HookRuntime {
                     procSnapshotDirty = false;
                 }
                 lastFlushAt = System.currentTimeMillis();
+                providerWaitLogged = false;
                 applySettings(settings);
             } else {
                 scheduleFlush(30000);
